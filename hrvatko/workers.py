@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import subprocess
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from hrvatko.binaries import ytdlp_command
+from hrvatko.errors import classify_error, short_status, should_retry
+from hrvatko.i18n import t
 from hrvatko.models import Track, TrackStatus
+from hrvatko.procutil import text_kwargs
+from hrvatko.youtube_auth import launch_sign_in, test_sign_in, yt_profile_dir
 from hrvatko.ytdlp import (
     FALLBACK_ATTEMPTS,
     DownloadOptions,
@@ -24,30 +27,56 @@ from hrvatko.ytdlp import (
 
 
 def _popen_kwargs() -> dict:
-    kwargs: dict = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "bufsize": 1,
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    kwargs = text_kwargs()
+    kwargs.update(
+        {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "bufsize": 1,
+        }
+    )
     return kwargs
+
+
+class SlotPool:
+    """Caps active yt-dlp downloads across every queue tab."""
+
+    def __init__(self, limit: int = 2) -> None:
+        self.limit = max(1, min(4, int(limit)))
+        self.used = 0
+
+    def set_limit(self, limit: int) -> None:
+        self.limit = max(1, min(4, int(limit)))
+
+    def acquire(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+    def release(self) -> None:
+        self.used = max(0, self.used - 1)
 
 
 class ExpandWorker(QThread):
     log = Signal(str)
-    track_found = Signal(object)
+    url_tracks = Signal(str, object)
     url_failed = Signal(str, str)
     finished_ok = Signal(int)
 
-    def __init__(self, urls: list[str], ytdlp: str, cookies_browser: str, parent=None):
+    def __init__(
+        self,
+        urls: list[str],
+        ytdlp: str,
+        cookies_browser: str,
+        cookies_file: str = "",
+        parent=None,
+    ):
         super().__init__(parent)
         self.urls = urls
         self.ytdlp = ytdlp
         self.cookies_browser = cookies_browser
+        self.cookies_file = cookies_file
         self._stop = False
 
     def stop(self) -> None:
@@ -67,9 +96,8 @@ class ExpandWorker(QThread):
             if not tracks:
                 self.url_failed.emit(url, error or "Could not read any tracks from this URL.")
                 continue
-            for track in tracks:
-                self.track_found.emit(track)
-                added += 1
+            self.url_tracks.emit(url, tracks)
+            added += len(tracks)
             self.log.emit(f"Queued {len(tracks)} track(s) from {url}")
         self.finished_ok.emit(added)
 
@@ -80,7 +108,13 @@ class ExpandWorker(QThread):
         for extractor_args in attempts:
             if self._stop:
                 break
-            command = expand_command(self.ytdlp, url, self.cookies_browser, extractor_args)
+            command = expand_command(
+                self.ytdlp,
+                url,
+                self.cookies_browser,
+                extractor_args,
+                self.cookies_file,
+            )
             try:
                 result = run_expand(command)
             except subprocess.TimeoutExpired:
@@ -94,14 +128,16 @@ class ExpandWorker(QThread):
             if tracks:
                 return tracks, last_output, ""
             last_error = _last_error(last_output) or "Could not read any tracks from this URL."
+            if classify_error(last_error) in {"private", "unavailable"}:
+                break
         return [], last_output, last_error
 
 
 class DownloadWorker(QThread):
     log = Signal(str)
-    progress = Signal(str, float, str, str, str)  # uid, percent, speed, eta, quality
-    status = Signal(str, str, str)  # uid, status, error
-    finished_track = Signal(str, bool, str)  # uid, ok, note
+    progress = Signal(str, float, str, str, str)
+    status = Signal(str, str, str)
+    finished_track = Signal(str, bool, str)
 
     def __init__(self, track: Track, options: DownloadOptions, parent=None):
         super().__init__(parent)
@@ -131,7 +167,6 @@ class DownloadWorker(QThread):
                 self.finished_track.emit(uid, False, "Stopped")
                 return
 
-            embed_thumbnail = True
             if attempt == 0:
                 self.status.emit(uid, TrackStatus.DOWNLOADING.value, "")
             else:
@@ -177,8 +212,16 @@ class DownloadWorker(QThread):
                 self.finished_track.emit(uid, True, "Saved without thumbnail")
                 return
 
-        self.status.emit(uid, TrackStatus.FAILED.value, last_error)
-        self.finished_track.emit(uid, False, last_error)
+            if not should_retry(last_error, self.options.signed_in):
+                break
+
+        label = short_status(last_error)
+        self.track.fail_label = label
+        shown = last_error
+        if classify_error(last_error) == "auth" and not self.options.signed_in:
+            shown = f"{last_error} — {t('signin_hint')}"
+        self.status.emit(uid, TrackStatus.FAILED.value, shown)
+        self.finished_track.emit(uid, False, shown)
 
     def _run_once(
         self, attempt: int, embed_thumbnail: bool
@@ -269,15 +312,8 @@ class UpdateWorker(QThread):
     def run(self) -> None:
         command = [*ytdlp_command(self.ytdlp), "-U"]
         self.log.emit("$ " + " ".join(command))
-        kwargs: dict = {
-            "capture_output": True,
-            "text": True,
-            "timeout": 120,
-            "encoding": "utf-8",
-            "errors": "replace",
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        kwargs = text_kwargs()
+        kwargs.update({"capture_output": True, "timeout": 120})
         try:
             result = subprocess.run(command, **kwargs)
         except subprocess.TimeoutExpired:
@@ -291,30 +327,61 @@ class UpdateWorker(QThread):
         self.finished_text.emit(text or "Update finished with no output.", result.returncode == 0)
 
 
+class SignInWaitWorker(QThread):
+    finished_wait = Signal(bool, str)
+
+    def __init__(self, browser_exe: str, parent=None):
+        super().__init__(parent)
+        self.browser_exe = browser_exe
+
+    def run(self) -> None:
+        try:
+            proc = launch_sign_in(self.browser_exe, yt_profile_dir())
+            proc.wait()
+        except OSError as exc:
+            self.finished_wait.emit(False, str(exc))
+            return
+        self.finished_wait.emit(True, "")
+
+
+class AuthTestWorker(QThread):
+    finished_test = Signal(bool, str)
+
+    def __init__(self, ytdlp: str, config: dict, parent=None):
+        super().__init__(parent)
+        self.ytdlp = ytdlp
+        self.config = dict(config)
+
+    def run(self) -> None:
+        ok, message = test_sign_in(ytdlp_command(self.ytdlp), self.config)
+        self.finished_test.emit(ok, message)
+
+
 class DownloadManager(QObject):
-    """Schedules DownloadWorker threads with a concurrency cap and inter-track delay."""
+    """Schedules DownloadWorker threads with a shared concurrency cap and inter-track delay."""
 
     log = Signal(str)
     track_progress = Signal(str, float, str, str, str)
     track_status = Signal(str, str, str)
     track_finished = Signal(str, bool, str)
     queue_idle = Signal()
+    slot_freed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, pool: SlotPool, parent=None):
         super().__init__(parent)
+        self.pool = pool
         self._tracks: dict[str, Track] = {}
         self._pending: list[str] = []
         self._workers: dict[str, DownloadWorker] = {}
         self._options: DownloadOptions | None = None
-        self._concurrency = 2
         self._delay = 2.5
         self._running = False
         self._paused = False
         self._stopping = False
+        self._stopped_by_user = False
 
-    def configure(self, options: DownloadOptions, concurrency: int, delay_seconds: float) -> None:
+    def configure(self, options: DownloadOptions, delay_seconds: float) -> None:
         self._options = options
-        self._concurrency = max(1, min(4, int(concurrency)))
         self._delay = max(0.0, float(delay_seconds))
 
     def set_tracks(self, tracks: list[Track]) -> None:
@@ -332,11 +399,13 @@ class DownloadManager(QObject):
             if track.status == TrackStatus.FAILED:
                 track.status = TrackStatus.QUEUED
                 track.error = ""
+                track.fail_label = ""
                 track.progress = 0.0
                 self.track_status.emit(uid, TrackStatus.QUEUED.value, "")
         self._running = True
         self._paused = False
         self._stopping = False
+        self._stopped_by_user = False
         self._pump()
 
     def pause(self) -> None:
@@ -352,6 +421,7 @@ class DownloadManager(QObject):
 
     def stop(self) -> None:
         self._stopping = True
+        self._stopped_by_user = True
         self._paused = False
         self._pending.clear()
         for worker in list(self._workers.values()):
@@ -364,22 +434,26 @@ class DownloadManager(QObject):
     def is_paused(self) -> bool:
         return self._paused
 
+    def stopped_by_user(self) -> bool:
+        return self._stopped_by_user and not self._running
+
     def active_count(self) -> int:
         return len(self._workers)
+
+    def pump(self) -> None:
+        self._pump()
 
     def _pump(self) -> None:
         if not self._running or self._paused or self._stopping or not self._options:
             self._maybe_idle()
             return
-        while (
-            self._pending
-            and len(self._workers) < self._concurrency
-            and not self._paused
-            and not self._stopping
-        ):
+        while self._pending and not self._paused and not self._stopping:
+            if not self.pool.acquire():
+                break
             uid = self._pending.pop(0)
             track = self._tracks.get(uid)
             if not track or track.status == TrackStatus.DONE:
+                self.pool.release()
                 continue
             worker = DownloadWorker(track, self._options, self)
             worker.log.connect(self.log)
@@ -394,7 +468,9 @@ class DownloadManager(QObject):
         worker = self._workers.pop(uid, None)
         if worker:
             worker.wait(1000)
+        self.pool.release()
         self.track_finished.emit(uid, ok, note)
+        self.slot_freed.emit()
         if self._stopping:
             self._maybe_idle()
             return
@@ -410,6 +486,7 @@ class DownloadManager(QObject):
             self._running = False
             self._stopping = False
             self.queue_idle.emit()
+            self.slot_freed.emit()
         elif self._paused and not self._workers:
             self.log.emit("Queue paused.")
 

@@ -6,7 +6,10 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 
 ## Features
 
-- Multi-line URL box and download queue
+- Multi-line URL box, a permanent Singles / Pojedinačno tab, and a separate tab for each playlist
+- Parallel playlist and single-song queues, with a global concurrent-download limit
+- YouTube sign-in through a dedicated Edge or Chrome profile, plus system browser cookies or a cookies.txt file
+- English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
 - Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC
 - Quality fallback chain (up to 3 attempts per song):
@@ -60,10 +63,10 @@ The last output folder and other options are stored in:
 
 1. Choose an output folder.
 2. Paste song or playlist URLs, one per line, and click **Add to Queue**.
-3. Pick MP3, original audio, or FLAC. Enable browser cookies if YouTube returns 403.
-4. Click **Start**. Watch per-track progress, speed/ETA, and status. If YouTube returns 403 or asks you to sign in, set **Browser cookies** to Chrome, Edge, or Firefox and retry.
-5. Use **Pause**, **Stop**, **Retry Failed**, **Clear Completed**, and **Open Output Folder** as needed.
-6. Open the live log at the bottom if a track fails.
+3. Pick MP3, original audio, or FLAC. If YouTube asks you to sign in or returns 403, open **Settings → YouTube Account** and sign in.
+4. Click **Start** on a tab. Several tabs can download at once, up to the global limit in Settings.
+5. Tab colors: pulsing cyan means downloading, red means stopped or failed, green means every track finished.
+6. Use **Pause**, **Stop**, **Retry Failed**, **Clear Completed**, and **Open Output Folder** on that tab. Open the live log if a track fails. Switch the UI to **Hrvatski** in Settings.
 
 Keep concurrency at 1–2 and leave the default 2.5 second delay for large playlists.
 

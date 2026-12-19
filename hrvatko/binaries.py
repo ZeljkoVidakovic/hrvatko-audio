@@ -32,11 +32,11 @@ class BinaryStatus:
             missing.append("ffmpeg")
         if not missing:
             return ""
+        from hrvatko.i18n import t
+
         names = " and ".join(missing)
-        return (
-            f"{names} {'is' if len(missing) == 1 else 'are'} not available. "
-            "Install them and add them to PATH, or browse to the .exe files in Settings."
-        )
+        verb = t("missing_is") if len(missing) == 1 else t("missing_are")
+        return t("missing_bins", names=names, verb=verb)
 
 
 def is_frozen() -> bool:

@@ -1,29 +1,25 @@
-"""Main window: URL queue, live download table, controls, and log."""
+"""Main window: multi-queue tabs, YouTube sign-in badge, and live log."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,34 +27,29 @@ from PySide6.QtWidgets import (
 from hrvatko import __app_name__
 from hrvatko.binaries import check_binaries
 from hrvatko.config import load_config, save_config
-from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
+from hrvatko.errors import classify_error, short_status
+from hrvatko.i18n import set_language, t
+from hrvatko.models import Track, TrackStatus
+from hrvatko.queues import SINGLES_ID, playlist_key, route_kind, tab_title, tab_visual_state
+from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
-from hrvatko.ui.styles import ERR, INFO, MUTED, OK, WARN
-from hrvatko.workers import DownloadManager, ExpandWorker, UpdateWorker
-from hrvatko.ytdlp import FORMAT_LABELS, DownloadOptions, parse_urls
-
-
-COLUMNS = ["#", "Title / URL", "Quality / Format", "Progress", "Speed / ETA", "Status", "Error"]
-
-STATUS_COLORS = {
-    TrackStatus.QUEUED: MUTED,
-    TrackStatus.DOWNLOADING: INFO,
-    TrackStatus.RETRYING: WARN,
-    TrackStatus.CONVERTING: "#c3a6ff",
-    TrackStatus.DONE: OK,
-    TrackStatus.FAILED: ERR,
-}
+from hrvatko.ui.tab_bar import StatusTabBar
+from hrvatko.workers import DownloadManager, ExpandWorker, SlotPool, UpdateWorker
+from hrvatko.youtube_auth import cookie_spec, signed_in
+from hrvatko.ytdlp import DownloadOptions, _looks_like_playlist, parse_urls
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.config = load_config()
-        self.tracks: list[Track] = []
-        self.row_by_uid: dict[str, int] = {}
+        set_language(str(self.config.get("language", "en")))
+        self.pages: dict[str, QueuePage] = {}
+        self.managers: dict[str, DownloadManager] = {}
+        self.playlist_ids: dict[str, str] = {}
         self.expand_worker: ExpandWorker | None = None
         self.update_worker: UpdateWorker | None = None
-        self.manager = DownloadManager(self)
+        self.pool = SlotPool(int(self.config.get("concurrency", 2)))
         self.binaries = check_binaries(
             self.config.get("ytdlp_path", ""),
             self.config.get("ffmpeg_path", ""),
@@ -66,16 +57,16 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(__app_name__)
         self.resize(
-            int(self.config.get("window_width", 1180)),
-            int(self.config.get("window_height", 780)),
+            int(self.config.get("window_width", 1280)),
+            int(self.config.get("window_height", 820)),
         )
-        self.setMinimumSize(980, 680)
+        self.setMinimumSize(1040, 700)
 
         self._build_ui()
         self._connect()
         self._apply_config_to_controls()
         self._refresh_binary_banner()
-        self._refresh_summary()
+        self._refresh_youtube_badge()
         QTimer.singleShot(200, self._startup_binary_check)
 
     def _build_ui(self) -> None:
@@ -87,14 +78,16 @@ class MainWindow(QMainWindow):
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel(__app_name__)
-        title.setObjectName("titleLabel")
-        subtitle = QLabel("Download YouTube songs and playlists in the highest available audio quality.")
-        subtitle.setObjectName("subtitleLabel")
-        titles.addWidget(title)
-        titles.addWidget(subtitle)
+        self.title_label = QLabel(__app_name__)
+        self.title_label.setObjectName("titleLabel")
+        self.subtitle = QLabel()
+        self.subtitle.setObjectName("subtitleLabel")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.subtitle)
         header.addLayout(titles, 1)
-        self.settings_btn = QPushButton("Settings")
+        self.youtube_btn = QPushButton()
+        self.settings_btn = QPushButton()
+        header.addWidget(self.youtube_btn, 0, Qt.AlignmentFlag.AlignTop)
         header.addWidget(self.settings_btn, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
 
@@ -103,7 +96,7 @@ class MainWindow(QMainWindow):
         banner_layout = QHBoxLayout(self.banner)
         self.banner_label = QLabel()
         self.banner_label.setWordWrap(True)
-        self.banner_settings = QPushButton("Open Settings")
+        self.banner_settings = QPushButton()
         banner_layout.addWidget(self.banner_label, 1)
         banner_layout.addWidget(self.banner_settings)
         layout.addWidget(self.banner)
@@ -111,16 +104,14 @@ class MainWindow(QMainWindow):
         input_card = QFrame()
         input_card.setObjectName("card")
         input_layout = QVBoxLayout(input_card)
-        input_layout.addWidget(QLabel("Paste one YouTube song or playlist URL per line"))
+        self.paste_label = QLabel()
+        input_layout.addWidget(self.paste_label)
         self.url_box = QPlainTextEdit()
-        self.url_box.setPlaceholderText(
-            "https://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=..."
-        )
         self.url_box.setFixedHeight(92)
         input_layout.addWidget(self.url_box)
 
         url_row = QHBoxLayout()
-        self.add_btn = QPushButton("Add to Queue")
+        self.add_btn = QPushButton()
         self.add_btn.setObjectName("primaryButton")
         self.resolve_label = QLabel("")
         self.resolve_label.setObjectName("mutedLabel")
@@ -129,145 +120,107 @@ class MainWindow(QMainWindow):
         input_layout.addLayout(url_row)
 
         folder_row = QHBoxLayout()
-        folder_row.addWidget(QLabel("Output folder"))
+        self.folder_label = QLabel()
+        folder_row.addWidget(self.folder_label)
         self.folder_edit = QLineEdit()
-        self.browse_btn = QPushButton("Browse")
+        self.browse_btn = QPushButton()
         folder_row.addWidget(self.folder_edit, 1)
         folder_row.addWidget(self.browse_btn)
         input_layout.addLayout(folder_row)
 
         options = QHBoxLayout()
-        options.addWidget(QLabel("Format"))
+        self.format_label = QLabel()
+        options.addWidget(self.format_label)
         self.format_combo = QComboBox()
-        self.format_combo.addItem("MP3 (320 kbps / best VBR)", "mp3")
-        self.format_combo.addItem("Original best audio (M4A/Opus)", "original")
-        self.format_combo.addItem("FLAC", "flac")
         options.addWidget(self.format_combo)
-
-        options.addWidget(QLabel("Browser cookies"))
-        self.cookies_combo = QComboBox()
-        self.cookies_combo.addItem("None", "none")
-        self.cookies_combo.addItem("Chrome", "chrome")
-        self.cookies_combo.addItem("Edge", "edge")
-        self.cookies_combo.addItem("Firefox", "firefox")
-        self.cookies_combo.setToolTip(
-            "Passes --cookies-from-browser when YouTube blocks or 403s tracks."
-        )
-        options.addWidget(self.cookies_combo)
-
-        self.archive_check = QCheckBox("Skip songs already in downloaded.txt")
+        self.archive_check = QCheckBox()
         options.addWidget(self.archive_check)
         options.addStretch(1)
-        self.update_btn = QPushButton("Update yt-dlp")
+        self.update_btn = QPushButton()
         options.addWidget(self.update_btn)
         input_layout.addLayout(options)
         layout.addWidget(input_card)
 
-        controls = QHBoxLayout()
-        self.start_btn = QPushButton("Start")
-        self.start_btn.setObjectName("primaryButton")
-        self.pause_btn = QPushButton("Pause")
-        self.pause_btn.setEnabled(False)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("dangerButton")
-        self.stop_btn.setEnabled(False)
-        self.retry_btn = QPushButton("Retry Failed")
-        self.clear_btn = QPushButton("Clear Completed")
-        self.open_btn = QPushButton("Open Output Folder")
-        for btn in (
-            self.start_btn,
-            self.pause_btn,
-            self.stop_btn,
-            self.retry_btn,
-            self.clear_btn,
-            self.open_btn,
-        ):
-            controls.addWidget(btn)
-        controls.addStretch(1)
-        self.summary_label = QLabel("Done 0 / 0  ·  Failed 0")
-        controls.addWidget(self.summary_label)
-        layout.addLayout(controls)
-
-        self.overall_bar = QProgressBar()
-        self.overall_bar.setObjectName("overallBar")
-        self.overall_bar.setRange(0, 100)
-        self.overall_bar.setValue(0)
-        self.overall_bar.setFormat("Overall  %p%")
-        layout.addWidget(self.overall_bar)
-
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels(COLUMNS)
-        self.table.setAlternatingRowColors(True)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.verticalHeader().setVisible(False)
-        header_view = self.table.horizontalHeader()
-        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.table.setColumnWidth(3, 150)
-        header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
-        splitter.addWidget(self.table)
+        self.tabs = QTabWidget()
+        self.tab_bar = StatusTabBar()
+        self.tabs.setTabBar(self.tab_bar)
+        self.tabs.setTabsClosable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
+        layout.addWidget(self.tabs, 1)
+        self._add_page(SINGLES_ID, "singles", t("singles"))
 
         log_wrap = QWidget()
         log_layout = QVBoxLayout(log_wrap)
         log_layout.setContentsMargins(0, 0, 0, 0)
         log_header = QHBoxLayout()
-        self.log_toggle = QPushButton("Hide live log")
-        log_header.addWidget(QLabel("Live yt-dlp log"))
+        self.log_label = QLabel()
+        self.log_toggle = QPushButton()
+        log_header.addWidget(self.log_label)
         log_header.addStretch(1)
         log_header.addWidget(self.log_toggle)
         log_layout.addLayout(log_header)
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(4000)
+        self.log_view.setFixedHeight(140)
         log_layout.addWidget(self.log_view)
-        splitter.addWidget(log_wrap)
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter, 1)
-        self._log_wrap = log_wrap
+        layout.addWidget(log_wrap)
         self._log_visible = True
 
         QShortcut(QKeySequence("Ctrl+Return"), self, self._add_to_queue)
         QShortcut(QKeySequence("Ctrl+O"), self, self._browse_folder)
+        self.retranslate()
 
     def _connect(self) -> None:
         self.add_btn.clicked.connect(self._add_to_queue)
         self.browse_btn.clicked.connect(self._browse_folder)
-        self.settings_btn.clicked.connect(self._open_settings)
-        self.banner_settings.clicked.connect(self._open_settings)
+        self.settings_btn.clicked.connect(lambda: self._open_settings(0))
+        self.banner_settings.clicked.connect(lambda: self._open_settings(0))
+        self.youtube_btn.clicked.connect(lambda: self._open_settings(1))
         self.update_btn.clicked.connect(self._update_ytdlp)
-        self.start_btn.clicked.connect(self._start)
-        self.pause_btn.clicked.connect(self._pause_or_resume)
-        self.stop_btn.clicked.connect(self._stop)
-        self.retry_btn.clicked.connect(self._retry_failed)
-        self.clear_btn.clicked.connect(self._clear_completed)
-        self.open_btn.clicked.connect(self._open_output)
         self.log_toggle.clicked.connect(self._toggle_log)
         self.folder_edit.editingFinished.connect(self._persist_from_controls)
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
-        self.cookies_combo.currentIndexChanged.connect(self._persist_from_controls)
         self.archive_check.toggled.connect(self._persist_from_controls)
 
-        self.manager.log.connect(self._append_log)
-        self.manager.track_progress.connect(self._on_progress)
-        self.manager.track_status.connect(self._on_status)
-        self.manager.track_finished.connect(self._on_track_finished)
-        self.manager.queue_idle.connect(self._on_queue_idle)
+    def retranslate(self) -> None:
+        self.subtitle.setText(t("app_subtitle"))
+        self.settings_btn.setText(t("settings"))
+        self.banner_settings.setText(t("open_settings"))
+        self.paste_label.setText(t("paste_urls"))
+        self.url_box.setPlaceholderText(t("url_placeholder"))
+        self.add_btn.setText(t("add_to_queue"))
+        self.folder_label.setText(t("output_folder"))
+        self.browse_btn.setText(t("browse"))
+        self.format_label.setText(t("format"))
+        current = self.format_combo.currentData()
+        self.format_combo.blockSignals(True)
+        self.format_combo.clear()
+        self.format_combo.addItem(t("format_mp3"), "mp3")
+        self.format_combo.addItem(t("format_original"), "original")
+        self.format_combo.addItem(t("format_flac"), "flac")
+        if current:
+            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(current)))
+        self.format_combo.blockSignals(False)
+        self.archive_check.setText(t("skip_archive"))
+        self.update_btn.setText(t("update_ytdlp"))
+        self.log_label.setText(t("live_log"))
+        self.log_toggle.setText(t("hide_log") if self._log_visible else t("show_log"))
+        self.youtube_btn.setToolTip(t("youtube_badge_tip"))
+        for page in self.pages.values():
+            page.retranslate()
+        self._refresh_tab_titles()
+        self._refresh_youtube_badge()
+        self._refresh_binary_banner()
 
     def _apply_config_to_controls(self) -> None:
         self.folder_edit.setText(self.config.get("download_dir", ""))
         fmt = self.config.get("format", "mp3")
-        index = max(0, self.format_combo.findData(fmt))
-        self.format_combo.setCurrentIndex(index)
-        cookies = self.config.get("cookies_browser", "none")
-        self.cookies_combo.setCurrentIndex(max(0, self.cookies_combo.findData(cookies)))
+        self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(fmt)))
         self.archive_check.setChecked(bool(self.config.get("use_archive", True)))
+        for page in self.pages.values():
+            page.format_key = fmt
 
     def _startup_binary_check(self) -> None:
         self.binaries = check_binaries(
@@ -291,202 +244,284 @@ class MainWindow(QMainWindow):
             self.banner_label.setText(self.binaries.missing_message())
             self.banner.show()
 
+    def _refresh_youtube_badge(self) -> None:
+        if signed_in(self.config):
+            self.youtube_btn.setText(t("youtube_signed_in"))
+        else:
+            self.youtube_btn.setText(t("youtube_signed_out"))
+
+    def _add_page(self, queue_id: str, kind: str, name: str) -> QueuePage:
+        page = QueuePage(queue_id, kind, name, self)
+        page.format_key = self.format_combo.currentData() if hasattr(self, "format_combo") else "mp3"
+        page.start_requested.connect(self._start_tab)
+        page.pause_requested.connect(self._pause_tab)
+        page.stop_requested.connect(self._stop_tab)
+        page.retry_requested.connect(self._retry_tab)
+        page.clear_requested.connect(self._clear_tab)
+        page.open_requested.connect(self._open_output)
+        manager = DownloadManager(self.pool, self)
+        manager.log.connect(self._append_log)
+        manager.track_progress.connect(self._on_progress)
+        manager.track_status.connect(self._on_status)
+        manager.track_finished.connect(self._on_track_finished)
+        manager.queue_idle.connect(lambda qid=queue_id: self._on_queue_idle(qid))
+        manager.slot_freed.connect(self._pump_all)
+        self.pages[queue_id] = page
+        self.managers[queue_id] = manager
+        index = self.tabs.addTab(page, tab_title(kind, name, 0, t("singles")))
+        if kind == "singles":
+            self.tab_bar.setTabButton(index, self.tab_bar.ButtonPosition.RightSide, None)
+        self._refresh_tab_state(queue_id)
+        return page
+
+    def _page_for_url(self, url: str, tracks: list[Track]) -> QueuePage:
+        if route_kind(url, tracks) == "singles":
+            return self.pages[SINGLES_ID]
+        title = next((track.playlist_title for track in tracks if track.playlist_title), "") or t("playlist_fallback")
+        key = playlist_key(title)
+        existing = self.playlist_ids.get(key)
+        if existing and existing in self.pages:
+            return self.pages[existing]
+        queue_id = uuid4().hex
+        self.playlist_ids[key] = queue_id
+        page = self._add_page(queue_id, "playlist", title)
+        self.tabs.setCurrentWidget(page)
+        return page
+
     def _add_to_queue(self) -> None:
         if self.expand_worker and self.expand_worker.isRunning():
             return
         urls = parse_urls(self.url_box.toPlainText())
         if not urls:
-            QMessageBox.information(
-                self,
-                __app_name__,
-                "Paste one or more http(s) song or playlist URLs, one per line.",
-            )
+            QMessageBox.information(self, __app_name__, t("need_urls"))
             return
         if not self.binaries.ytdlp:
             QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
             return
+        browser, cookies_file = cookie_spec(self.config)
         self.add_btn.setEnabled(False)
-        self.resolve_label.setText("Reading URLs and expanding playlists…")
-        worker = ExpandWorker(
-            urls,
-            self.binaries.ytdlp,
-            self.cookies_combo.currentData(),
-            self,
-        )
+        self.resolve_label.setText(t("reading_urls"))
+        worker = ExpandWorker(urls, self.binaries.ytdlp, browser, cookies_file, self)
         worker.log.connect(self._append_log)
-        worker.track_found.connect(self._on_track_found)
+        worker.url_tracks.connect(self._on_url_tracks)
         worker.url_failed.connect(self._on_url_failed)
         worker.finished_ok.connect(self._on_expand_finished)
         self.expand_worker = worker
         worker.start()
 
-    def _on_track_found(self, track: Track) -> None:
-        self.tracks.append(track)
-        self._append_track_row(track)
-        self._refresh_summary()
+    def _on_url_tracks(self, url: str, tracks: object) -> None:
+        items = list(tracks) if isinstance(tracks, list) else []
+        page = self._page_for_url(url, items)
+        for track in items:
+            page.add_track(track)
+        self._refresh_tab_titles()
+        self._refresh_tab_state(page.queue_id)
 
     def _on_url_failed(self, url: str, error: str) -> None:
-        track = Track(title=url, url=url, status=TrackStatus.FAILED, error=error)
-        self.tracks.append(track)
-        self._append_track_row(track)
-        self._refresh_summary()
+        label = short_status(error)
+        shown = error
+        if classify_error(error) == "auth" and not signed_in(self.config):
+            shown = f"{error} — {t('signin_hint')}"
+        track = Track(title=url, url=url, status=TrackStatus.FAILED, error=shown, fail_label=label)
+        if _looks_like_playlist(url):
+            page = self._page_for_url(url, [Track(title=url, url=url, playlist_title=t("playlist_fallback"))])
+        else:
+            page = self.pages[SINGLES_ID]
+        page.add_track(track)
+        self._refresh_tab_titles()
+        self._refresh_tab_state(page.queue_id)
 
     def _on_expand_finished(self, added: int) -> None:
         self.add_btn.setEnabled(True)
-        self.resolve_label.setText(f"Added {added} track(s) to the queue.")
+        self.resolve_label.setText(t("added_tracks", count=added))
         if added:
             self.url_box.clear()
-        self._refresh_summary()
+        self._refresh_tab_titles()
 
-    def _append_track_row(self, track: Track) -> None:
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        self.row_by_uid[track.uid] = row
-        self.table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
-        title_item = QTableWidgetItem(track.display_title)
-        title_item.setToolTip(track.url)
-        self.table.setItem(row, 1, title_item)
-        fmt = FORMAT_LABELS.get(self.format_combo.currentData(), "")
-        self.table.setItem(row, 2, QTableWidgetItem(track.quality or fmt))
-        bar = QProgressBar()
-        bar.setRange(0, 100)
-        bar.setValue(int(track.progress))
-        self.table.setCellWidget(row, 3, bar)
-        self.table.setItem(row, 4, QTableWidgetItem(""))
-        self.table.setItem(row, 5, QTableWidgetItem(track.status.value))
-        error_item = QTableWidgetItem(track.error)
-        error_item.setToolTip(track.error)
-        self.table.setItem(row, 6, error_item)
-        self._paint_status(row, track.status)
-        self.table.setRowHeight(row, 32)
-
-    def _rebuild_table(self) -> None:
-        self.table.setRowCount(0)
-        self.row_by_uid.clear()
-        for track in self.tracks:
-            self._append_track_row(track)
-        self._refresh_summary()
-
-    def _track(self, uid: str) -> Track | None:
-        for track in self.tracks:
-            if track.uid == uid:
-                return track
+    def _find_page(self, uid: str) -> QueuePage | None:
+        for page in self.pages.values():
+            if page.track(uid):
+                return page
         return None
 
     def _on_progress(self, uid: str, percent: float, speed: str, eta: str, quality: str) -> None:
-        track = self._track(uid)
-        row = self.row_by_uid.get(uid)
-        if track is None or row is None:
-            return
-        track.progress = percent
-        track.speed = speed
-        track.eta = eta
-        if quality:
-            track.quality = quality
-        bar = self.table.cellWidget(row, 3)
-        if isinstance(bar, QProgressBar):
-            bar.setValue(int(percent))
-        speed_eta = "  ·  ".join(part for part in (speed, f"ETA {eta}" if eta else "") if part)
-        self.table.item(row, 4).setText(speed_eta)
-        if quality:
-            self.table.item(row, 2).setText(quality)
-        self._refresh_summary()
+        page = self._find_page(uid)
+        if page:
+            page.apply_progress(uid, percent, speed, eta, quality)
 
     def _on_status(self, uid: str, status: str, error: str) -> None:
-        track = self._track(uid)
-        row = self.row_by_uid.get(uid)
-        if track is None or row is None:
-            return
-        track.status = TrackStatus(status)
-        track.error = error
-        self.table.item(row, 5).setText(status)
-        self.table.item(row, 6).setText(error)
-        self.table.item(row, 6).setToolTip(error)
-        self._paint_status(row, track.status)
-        if track.status == TrackStatus.DONE:
-            track.progress = 100
-            bar = self.table.cellWidget(row, 3)
-            if isinstance(bar, QProgressBar):
-                bar.setValue(100)
-        self._refresh_summary()
+        page = self._find_page(uid)
+        if page:
+            page.apply_status(uid, status, error)
+            self._refresh_tab_state(page.queue_id)
 
     def _on_track_finished(self, uid: str, ok: bool, note: str) -> None:
-        track = self._track(uid)
-        if track and note and ok:
-            track.error = note
-            row = self.row_by_uid.get(uid)
-            if row is not None:
-                self.table.item(row, 6).setText(note)
-                self.table.item(row, 6).setToolTip(note)
-        self._refresh_summary()
+        page = self._find_page(uid)
+        if page:
+            page.apply_note(uid, ok, note)
 
-    def _on_queue_idle(self) -> None:
-        self._set_busy(False)
-        self.pause_btn.setText("Pause")
-        self._append_log("Queue finished.")
-        self._refresh_summary()
-
-    def _paint_status(self, row: int, status: TrackStatus) -> None:
-        item = self.table.item(row, 5)
-        if item:
-            item.setForeground(QColor(STATUS_COLORS.get(status, MUTED)))
-
-    def _start(self) -> None:
-        if not self._ready_to_download():
+    def _on_queue_idle(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
             return
-        pending = [t for t in self.tracks if t.status in {TrackStatus.QUEUED, TrackStatus.FAILED}]
-        if not pending:
-            QMessageBox.information(self, __app_name__, "Add songs to the queue first.")
-            return
+        page.set_busy(False)
+        self._append_log(t("queue_finished", name=page.name if page.kind == "playlist" else t("singles")))
+        self._refresh_tab_state(queue_id)
+        self._pump_all()
+
+    def _pump_all(self) -> None:
+        for manager in self.managers.values():
+            if manager.is_running():
+                manager.pump()
+        for queue_id in self.pages:
+            self._refresh_tab_state(queue_id)
+
+    def _download_options(self, output: Path) -> DownloadOptions:
+        browser, cookies_file = cookie_spec(self.config)
+        return DownloadOptions(
+            ytdlp=self.binaries.ytdlp or "",
+            ffmpeg=self.binaries.ffmpeg or "",
+            output_dir=output,
+            audio_format=self.format_combo.currentData(),
+            cookies_browser=browser,
+            cookies_file=cookies_file,
+            signed_in=signed_in(self.config),
+            use_archive=self.archive_check.isChecked(),
+        )
+
+    def _ready_folder(self) -> Path | None:
+        self.binaries = check_binaries(
+            self.config.get("ytdlp_path", ""),
+            self.config.get("ffmpeg_path", ""),
+        )
+        self._refresh_binary_banner()
+        if not self.binaries.ok:
+            QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
+            return None
         self._persist_from_controls()
         output = Path(self.folder_edit.text().strip())
         try:
             output.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            QMessageBox.warning(self, __app_name__, f"Cannot use the output folder:\n{exc}")
-            return
-        options = self._download_options(output)
-        self.manager.configure(
-            options,
-            int(self.config.get("concurrency", 2)),
-            float(self.config.get("delay_seconds", 2.5)),
-        )
-        self._set_busy(True)
-        self.pause_btn.setText("Pause")
-        self.manager.start(self.tracks)
+            QMessageBox.warning(self, __app_name__, t("bad_folder", error=exc))
+            return None
+        return output
 
-    def _pause_or_resume(self) -> None:
-        if not self.manager.is_running():
+    def _start_tab(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
             return
-        if self.manager.is_paused():
-            self.manager.resume()
-            self.pause_btn.setText("Pause")
+        if manager.is_running():
+            QMessageBox.information(self, __app_name__, t("already_running_tab"))
+            return
+        pending = [track for track in page.tracks if track.status in {TrackStatus.QUEUED, TrackStatus.FAILED}]
+        if not pending:
+            QMessageBox.information(self, __app_name__, t("need_tracks"))
+            return
+        output = self._ready_folder()
+        if output is None:
+            return
+        self.pool.set_limit(int(self.config.get("concurrency", 2)))
+        manager.configure(self._download_options(output), float(self.config.get("delay_seconds", 2.5)))
+        page.set_busy(True)
+        manager.start(page.tracks)
+        self._refresh_tab_state(queue_id)
+        self._pump_all()
+
+    def _pause_tab(self, queue_id: str) -> None:
+        manager = self.managers.get(queue_id)
+        page = self.pages.get(queue_id)
+        if not manager or not page or not manager.is_running():
+            return
+        if manager.is_paused():
+            manager.resume()
+            page.set_busy(True, paused=False)
         else:
-            self.manager.pause()
-            self.pause_btn.setText("Resume")
+            manager.pause()
+            page.set_busy(True, paused=True)
 
-    def _stop(self) -> None:
-        if self.manager.is_running() or self.manager.active_count():
-            self.manager.stop()
+    def _stop_tab(self, queue_id: str) -> None:
+        manager = self.managers.get(queue_id)
+        if manager and (manager.is_running() or manager.active_count()):
+            manager.stop()
+            self._refresh_tab_state(queue_id)
 
-    def _retry_failed(self) -> None:
-        failed = [t for t in self.tracks if t.status == TrackStatus.FAILED]
+    def _retry_tab(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        if not page:
+            return
+        failed = [track for track in page.tracks if track.status == TrackStatus.FAILED]
         if not failed:
-            QMessageBox.information(self, __app_name__, "There are no failed tracks to retry.")
+            QMessageBox.information(self, __app_name__, t("no_failed"))
             return
         for track in failed:
             track.status = TrackStatus.QUEUED
             track.error = ""
+            track.fail_label = ""
             track.progress = 0
-        self._rebuild_table()
-        self._start()
+        page.rebuild()
+        self._start_tab(queue_id)
 
-    def _clear_completed(self) -> None:
-        if self.manager.is_running():
-            QMessageBox.information(self, __app_name__, "Stop or wait for the queue before clearing.")
+    def _clear_tab(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
             return
-        self.tracks = [t for t in self.tracks if t.status != TrackStatus.DONE]
-        self._rebuild_table()
+        if manager.is_running():
+            QMessageBox.information(self, __app_name__, t("stop_before_clear"))
+            return
+        page.tracks = [track for track in page.tracks if track.status != TrackStatus.DONE]
+        page.rebuild()
+        self._refresh_tab_titles()
+        self._refresh_tab_state(queue_id)
+
+    def _close_tab(self, index: int) -> None:
+        page = self.tabs.widget(index)
+        if not isinstance(page, QueuePage) or page.kind == "singles":
+            return
+        manager = self.managers.get(page.queue_id)
+        if manager and manager.is_running():
+            answer = QMessageBox.question(
+                self,
+                t("close_downloading_title"),
+                t("close_downloading"),
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            manager.stop()
+        self.tabs.removeTab(index)
+        self.pages.pop(page.queue_id, None)
+        self.managers.pop(page.queue_id, None)
+        for key, value in list(self.playlist_ids.items()):
+            if value == page.queue_id:
+                self.playlist_ids.pop(key, None)
+        page.deleteLater()
+
+    def _refresh_tab_titles(self) -> None:
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            if isinstance(page, QueuePage):
+                self.tabs.setTabText(
+                    index,
+                    tab_title(page.kind, page.name, len(page.tracks), t("singles")),
+                )
+
+    def _refresh_tab_state(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
+            return
+        index = self.tabs.indexOf(page)
+        if index < 0:
+            return
+        state = tab_visual_state(
+            page.tracks,
+            running=manager.is_running(),
+            stopped_by_user=manager.stopped_by_user(),
+        )
+        self.tab_bar.set_tab_state(index, state)
 
     def _open_output(self) -> None:
         path = Path(self.folder_edit.text().strip() or self.config.get("download_dir", ""))
@@ -494,24 +529,24 @@ class MainWindow(QMainWindow):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _browse_folder(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(
-            self, "Choose download folder", self.folder_edit.text()
-        )
+        chosen = QFileDialog.getExistingDirectory(self, t("choose_folder"), self.folder_edit.text())
         if chosen:
             self.folder_edit.setText(chosen)
             self._persist_from_controls()
 
-    def _open_settings(self) -> None:
-        dialog = SettingsDialog(self.config, self)
+    def _open_settings(self, tab: int = 0) -> None:
+        dialog = SettingsDialog(self.config, self, start_tab=tab)
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             self.config.update(dialog.values())
             save_config(self.config)
+            set_language(str(self.config.get("language", "en")))
+            self.pool.set_limit(int(self.config.get("concurrency", 2)))
             self.binaries = check_binaries(
                 self.config.get("ytdlp_path", ""),
                 self.config.get("ffmpeg_path", ""),
             )
-            self._refresh_binary_banner()
-            self._append_log("Settings saved.")
+            self.retranslate()
+            self._append_log(t("settings_saved"))
 
     def _update_ytdlp(self) -> None:
         if not self.binaries.ytdlp:
@@ -533,81 +568,35 @@ class MainWindow(QMainWindow):
             self.config.get("ffmpeg_path", ""),
         )
         box = QMessageBox.information if ok else QMessageBox.warning
-        box(self, "Update yt-dlp", text[:2000] or "No output from yt-dlp -U.")
+        box(self, t("update_title"), text[:2000] or t("update_empty"))
 
     def _toggle_log(self) -> None:
         self._log_visible = not self._log_visible
         self.log_view.setVisible(self._log_visible)
-        self.log_toggle.setText("Hide live log" if self._log_visible else "Show live log")
+        self.log_toggle.setText(t("hide_log") if self._log_visible else t("show_log"))
 
     def _append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
 
     def _on_format_changed(self) -> None:
         self._persist_from_controls()
-        label = FORMAT_LABELS.get(self.format_combo.currentData(), "")
-        for track in self.tracks:
-            if track.status == TrackStatus.QUEUED:
-                row = self.row_by_uid.get(track.uid)
-                if row is not None and not track.quality:
-                    self.table.item(row, 2).setText(label)
+        fmt = self.format_combo.currentData()
+        for page in self.pages.values():
+            page.refresh_format(fmt)
 
     def _persist_from_controls(self) -> None:
         self.config["download_dir"] = self.folder_edit.text().strip()
         self.config["format"] = self.format_combo.currentData()
-        self.config["cookies_browser"] = self.cookies_combo.currentData()
         self.config["use_archive"] = self.archive_check.isChecked()
         save_config(self.config)
-
-    def _download_options(self, output: Path) -> DownloadOptions:
-        return DownloadOptions(
-            ytdlp=self.binaries.ytdlp or "",
-            ffmpeg=self.binaries.ffmpeg or "",
-            output_dir=output,
-            audio_format=self.format_combo.currentData(),
-            cookies_browser=self.cookies_combo.currentData(),
-            use_archive=self.archive_check.isChecked(),
-        )
-
-    def _ready_to_download(self) -> bool:
-        self.binaries = check_binaries(
-            self.config.get("ytdlp_path", ""),
-            self.config.get("ffmpeg_path", ""),
-        )
-        self._refresh_binary_banner()
-        if not self.binaries.ok:
-            QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
-            return False
-        if self.manager.is_running():
-            QMessageBox.information(self, __app_name__, "A download queue is already running.")
-            return False
-        return True
-
-    def _set_busy(self, busy: bool) -> None:
-        self.start_btn.setEnabled(not busy)
-        self.add_btn.setEnabled(not busy)
-        self.pause_btn.setEnabled(busy)
-        self.stop_btn.setEnabled(busy)
-        self.retry_btn.setEnabled(not busy)
-
-    def _refresh_summary(self) -> None:
-        total = len(self.tracks)
-        done = sum(1 for t in self.tracks if t.status == TrackStatus.DONE)
-        failed = sum(1 for t in self.tracks if t.status == TrackStatus.FAILED)
-        active = sum(1 for t in self.tracks if t.status in ACTIVE_STATUSES)
-        self.summary_label.setText(f"Done {done} / {total}  ·  Failed {failed}  ·  Active {active}")
-        if total == 0:
-            self.overall_bar.setValue(0)
-            return
-        progress = sum(t.progress if t.status != TrackStatus.DONE else 100 for t in self.tracks)
-        self.overall_bar.setValue(int(progress / total))
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.config["window_width"] = self.width()
         self.config["window_height"] = self.height()
         self._persist_from_controls()
-        if self.manager.is_running():
-            self.manager.stop()
+        for manager in self.managers.values():
+            if manager.is_running():
+                manager.stop()
         if self.expand_worker and self.expand_worker.isRunning():
             self.expand_worker.stop()
             self.expand_worker.wait(2000)

@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from hrvatko.binaries import ytdlp_command
 from hrvatko.models import Track
+from hrvatko.procutil import text_kwargs
 
 
 PROGRESS_RE = re.compile(
@@ -59,6 +60,8 @@ class DownloadOptions:
     output_dir: Path
     audio_format: str = "mp3"
     cookies_browser: str = "none"
+    cookies_file: str = ""
+    signed_in: bool = False
     use_archive: bool = True
     embed_thumbnail: bool = True
 
@@ -109,7 +112,9 @@ def output_template(track: Track) -> str:
     return "%(title)s.%(ext)s"
 
 
-def cookie_args(browser: str) -> list[str]:
+def cookie_args(browser: str, cookies_file: str = "") -> list[str]:
+    if cookies_file:
+        return ["--cookies", cookies_file]
     if browser and browser != "none":
         return ["--cookies-from-browser", browser]
     return []
@@ -133,6 +138,7 @@ def expand_command(
     url: str,
     cookies_browser: str = "none",
     extractor_args: str | None = None,
+    cookies_file: str = "",
 ) -> list[str]:
     cmd = [
         *ytdlp_command(ytdlp),
@@ -143,7 +149,7 @@ def expand_command(
         "--ignore-errors",
         "--yes-playlist",
         *js_runtime_args(),
-        *cookie_args(cookies_browser),
+        *cookie_args(cookies_browser, cookies_file),
     ]
     if extractor_args:
         cmd.extend(["--extractor-args", extractor_args])
@@ -187,7 +193,7 @@ def download_command(
         cmd.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"])
     if spec["extractor_args"]:
         cmd.extend(["--extractor-args", str(spec["extractor_args"])])
-    cmd.extend(cookie_args(options.cookies_browser))
+    cmd.extend(cookie_args(options.cookies_browser, options.cookies_file))
     if options.use_archive:
         cmd.extend(["--download-archive", str(archive_path(options.output_dir))])
 
@@ -328,15 +334,8 @@ def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path |
 
 
 def run_expand(command: list[str], timeout: int = 180) -> subprocess.CompletedProcess[str]:
-    kwargs: dict[str, Any] = {
-        "capture_output": True,
-        "text": True,
-        "timeout": timeout,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    kwargs: dict[str, Any] = text_kwargs()
+    kwargs.update({"capture_output": True, "timeout": timeout})
     return subprocess.run(command, **kwargs)
 
 

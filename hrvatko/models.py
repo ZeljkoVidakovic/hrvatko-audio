@@ -37,6 +37,7 @@ class Track:
     eta: str = ""
     status: TrackStatus = TrackStatus.QUEUED
     error: str = ""
+    fail_label: str = ""
     output_path: str = ""
     skipped: bool = False
 

@@ -17,6 +17,10 @@ DEFAULTS: dict[str, Any] = {
     "download_dir": "",
     "format": "mp3",
     "cookies_browser": "none",
+    "cookies_mode": "none",
+    "cookies_file": "",
+    "youtube_browser": "edge",
+    "language": "en",
     "use_archive": True,
     "delay_seconds": 2.5,
     "concurrency": 2,
@@ -66,7 +70,16 @@ def load_config() -> dict[str, Any]:
         data["format"] = "mp3"
     if data.get("cookies_browser") not in {"none", "chrome", "edge", "firefox"}:
         data["cookies_browser"] = "none"
+    if data.get("cookies_mode") not in {"none", "app", "system", "file"}:
+        data["cookies_mode"] = "none"
+    if data.get("youtube_browser") not in {"edge", "chrome"}:
+        data["youtube_browser"] = "edge"
+    if data.get("language") not in {"en", "hr"}:
+        data["language"] = "en"
+    data["cookies_file"] = str(data.get("cookies_file") or "")
     data["use_archive"] = bool(data.get("use_archive", True))
+    if data["cookies_mode"] == "none" and data["cookies_browser"] in {"chrome", "edge", "firefox"}:
+        data["cookies_mode"] = "system"
     return data
 
 

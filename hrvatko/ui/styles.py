@@ -166,6 +166,24 @@ QSplitter::handle {{
     background: {BORDER};
     height: 2px;
 }}
+QTabWidget::pane {{
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    top: -1px;
+    background: {PANEL};
+}}
+QTabBar::close-button {{
+    image: none;
+    subcontrol-position: right;
+    margin: 4px;
+}}
+QTextBrowser {{
+    background: {PANEL};
+    color: {TEXT};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 8px;
+}}
 QToolTip {{
     background: {PANEL_ALT};
     color: {TEXT};

@@ -1,0 +1,254 @@
+"""One download queue tab: track table, progress, and controls."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from hrvatko.i18n import status_text, t
+from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
+from hrvatko.ui.styles import ERR, INFO, MUTED, OK, WARN
+from hrvatko.ytdlp import FORMAT_LABELS
+
+STATUS_COLORS = {
+    TrackStatus.QUEUED: MUTED,
+    TrackStatus.DOWNLOADING: INFO,
+    TrackStatus.RETRYING: WARN,
+    TrackStatus.CONVERTING: "#c3a6ff",
+    TrackStatus.DONE: OK,
+    TrackStatus.FAILED: ERR,
+}
+
+
+class QueuePage(QWidget):
+    start_requested = Signal(str)
+    pause_requested = Signal(str)
+    stop_requested = Signal(str)
+    retry_requested = Signal(str)
+    clear_requested = Signal(str)
+    open_requested = Signal()
+
+    def __init__(self, queue_id: str, kind: str, name: str, parent=None) -> None:
+        super().__init__(parent)
+        self.queue_id = queue_id
+        self.kind = kind
+        self.name = name
+        self.tracks: list[Track] = []
+        self.row_by_uid: dict[str, int] = {}
+        self.format_key = "mp3"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        controls = QHBoxLayout()
+        self.start_btn = QPushButton()
+        self.start_btn.setObjectName("primaryButton")
+        self.pause_btn = QPushButton()
+        self.pause_btn.setEnabled(False)
+        self.stop_btn = QPushButton()
+        self.stop_btn.setObjectName("dangerButton")
+        self.stop_btn.setEnabled(False)
+        self.retry_btn = QPushButton()
+        self.clear_btn = QPushButton()
+        self.open_btn = QPushButton()
+        for btn in (
+            self.start_btn,
+            self.pause_btn,
+            self.stop_btn,
+            self.retry_btn,
+            self.clear_btn,
+            self.open_btn,
+        ):
+            controls.addWidget(btn)
+        controls.addStretch(1)
+        self.summary_label = QLabel()
+        controls.addWidget(self.summary_label)
+        layout.addLayout(controls)
+
+        self.overall_bar = QProgressBar()
+        self.overall_bar.setObjectName("overallBar")
+        self.overall_bar.setRange(0, 100)
+        layout.addWidget(self.overall_bar)
+
+        self.table = QTableWidget(0, 7)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(3, 150)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        layout.addWidget(self.table, 1)
+
+        self.start_btn.clicked.connect(lambda: self.start_requested.emit(self.queue_id))
+        self.pause_btn.clicked.connect(lambda: self.pause_requested.emit(self.queue_id))
+        self.stop_btn.clicked.connect(lambda: self.stop_requested.emit(self.queue_id))
+        self.retry_btn.clicked.connect(lambda: self.retry_requested.emit(self.queue_id))
+        self.clear_btn.clicked.connect(lambda: self.clear_requested.emit(self.queue_id))
+        self.open_btn.clicked.connect(self.open_requested.emit)
+        self.retranslate()
+
+    def retranslate(self) -> None:
+        self.start_btn.setText(t("start"))
+        self.pause_btn.setText(t("resume") if self.pause_btn.property("resume") else t("pause"))
+        self.stop_btn.setText(t("stop"))
+        self.retry_btn.setText(t("retry_failed"))
+        self.clear_btn.setText(t("clear_completed"))
+        self.open_btn.setText(t("open_output"))
+        self.overall_bar.setFormat(t("overall"))
+        self.table.setHorizontalHeaderLabels(
+            [
+                t("col_num"),
+                t("col_title"),
+                t("col_quality"),
+                t("col_progress"),
+                t("col_speed"),
+                t("col_status"),
+                t("col_error"),
+            ]
+        )
+        self.refresh_summary()
+        for row, track in enumerate(self.tracks):
+            self._write_status(row, track)
+
+    def add_track(self, track: Track) -> None:
+        self.tracks.append(track)
+        self._append_row(track)
+        self.refresh_summary()
+
+    def track(self, uid: str) -> Track | None:
+        for item in self.tracks:
+            if item.uid == uid:
+                return item
+        return None
+
+    def rebuild(self) -> None:
+        self.table.setRowCount(0)
+        self.row_by_uid.clear()
+        for track in self.tracks:
+            self._append_row(track)
+        self.refresh_summary()
+
+    def set_busy(self, busy: bool, paused: bool = False) -> None:
+        self.start_btn.setEnabled(not busy)
+        self.pause_btn.setEnabled(busy)
+        self.stop_btn.setEnabled(busy)
+        self.retry_btn.setEnabled(not busy)
+        self.pause_btn.setProperty("resume", paused)
+        self.pause_btn.setText(t("resume") if paused else t("pause"))
+
+    def apply_progress(self, uid: str, percent: float, speed: str, eta: str, quality: str) -> None:
+        track = self.track(uid)
+        row = self.row_by_uid.get(uid)
+        if track is None or row is None:
+            return
+        track.progress = percent
+        track.speed = speed
+        track.eta = eta
+        if quality:
+            track.quality = quality
+        bar = self.table.cellWidget(row, 3)
+        if isinstance(bar, QProgressBar):
+            bar.setValue(int(percent))
+        eta_text = t("eta", eta=eta) if eta else ""
+        self.table.item(row, 4).setText("  ·  ".join(part for part in (speed, eta_text) if part))
+        if quality:
+            self.table.item(row, 2).setText(quality)
+        self.refresh_summary()
+
+    def apply_status(self, uid: str, status: str, error: str) -> None:
+        track = self.track(uid)
+        row = self.row_by_uid.get(uid)
+        if track is None or row is None:
+            return
+        track.status = TrackStatus(status)
+        track.error = error
+        self._write_status(row, track)
+        if track.status == TrackStatus.DONE:
+            track.progress = 100
+            bar = self.table.cellWidget(row, 3)
+            if isinstance(bar, QProgressBar):
+                bar.setValue(100)
+        self.refresh_summary()
+
+    def apply_note(self, uid: str, ok: bool, note: str) -> None:
+        track = self.track(uid)
+        if track and note and ok:
+            track.error = note
+            row = self.row_by_uid.get(uid)
+            if row is not None:
+                self.table.item(row, 6).setText(note)
+                self.table.item(row, 6).setToolTip(note)
+        self.refresh_summary()
+
+    def refresh_format(self, format_key: str) -> None:
+        self.format_key = format_key
+        label = FORMAT_LABELS.get(format_key, "")
+        for track in self.tracks:
+            if track.status == TrackStatus.QUEUED and not track.quality:
+                row = self.row_by_uid.get(track.uid)
+                if row is not None:
+                    self.table.item(row, 2).setText(label)
+
+    def refresh_summary(self) -> None:
+        total = len(self.tracks)
+        done = sum(1 for track in self.tracks if track.status == TrackStatus.DONE)
+        failed = sum(1 for track in self.tracks if track.status == TrackStatus.FAILED)
+        active = sum(1 for track in self.tracks if track.status in ACTIVE_STATUSES)
+        self.summary_label.setText(t("summary", done=done, total=total, failed=failed, active=active))
+        if total == 0:
+            self.overall_bar.setValue(0)
+            return
+        progress = sum(track.progress if track.status != TrackStatus.DONE else 100 for track in self.tracks)
+        self.overall_bar.setValue(int(progress / total))
+
+    def _append_row(self, track: Track) -> None:
+        row = self.table.rowCount()
+        self.table.insertRow(row)
+        self.row_by_uid[track.uid] = row
+        self.table.setItem(row, 0, QTableWidgetItem(str(row + 1)))
+        title_item = QTableWidgetItem(track.display_title)
+        title_item.setToolTip(track.url)
+        self.table.setItem(row, 1, title_item)
+        fmt = FORMAT_LABELS.get(self.format_key, "")
+        self.table.setItem(row, 2, QTableWidgetItem(track.quality or fmt))
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setValue(int(track.progress))
+        self.table.setCellWidget(row, 3, bar)
+        self.table.setItem(row, 4, QTableWidgetItem(""))
+        self.table.setItem(row, 5, QTableWidgetItem(""))
+        error_item = QTableWidgetItem(track.error)
+        error_item.setToolTip(track.error)
+        self.table.setItem(row, 6, error_item)
+        self._write_status(row, track)
+        self.table.setRowHeight(row, 32)
+
+    def _write_status(self, row: int, track: Track) -> None:
+        label = track.fail_label if track.status == TrackStatus.FAILED and track.fail_label else track.status.value
+        item = self.table.item(row, 5)
+        if item:
+            item.setText(status_text(label))
+            item.setForeground(QColor(STATUS_COLORS.get(track.status, MUTED)))
+            item.setToolTip(track.error)
+        error_item = self.table.item(row, 6)
+        if error_item:
+            error_item.setText(track.error)
+            error_item.setToolTip(track.error)
