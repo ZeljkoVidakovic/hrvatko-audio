@@ -14,7 +14,7 @@ WEB = Path(__file__).resolve().parents[1] / "web"
 
 class VersionTests(unittest.TestCase):
     def test_version_is_023(self):
-        self.assertEqual(__version__, "0.3.5")
+        self.assertEqual(__version__, "0.3.6")
 
 
 class WebSkipTests(unittest.TestCase):

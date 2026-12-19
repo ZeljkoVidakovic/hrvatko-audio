@@ -36,13 +36,66 @@ jobs:
         shell: pwsh
         run: ./scripts/build_windows.ps1
 
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = python -c "from hrvatko import __version__; print(__version__)"
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          }
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc -or -not (Test-Path $iscc)) {
+            throw "Inno Setup compiler ISCC.exe was not found."
+          }
+          & $iscc "/DMyAppVersion=$version" "installer\hrvatko.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path "dist\HrvatkoMP3Downloader-Setup.exe")) {
+            throw "Inno Setup did not produce dist\HrvatkoMP3Downloader-Setup.exe"
+          }
+
+      - name: Write SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $lines = @()
+          foreach ($name in @("HrvatkoMP3Downloader.exe", "HrvatkoMP3Downloader-Setup.exe")) {
+            $path = Join-Path "dist" $name
+            if (-not (Test-Path $path)) {
+              throw "Missing release asset: $path"
+            }
+            $hash = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $name"
+          }
+          $lines | Set-Content -Encoding ascii "dist\SHA256SUMS.txt"
+          Get-Content "dist\SHA256SUMS.txt"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: HrvatkoMP3Downloader-windows
           path: |
             dist/HrvatkoMP3Downloader.exe
-            SHA256SUMS.txt
+            dist/HrvatkoMP3Downloader-Setup.exe
+            dist/SHA256SUMS.txt
 
       - name: Refresh rolling latest tag
         if: github.ref == 'refs/heads/main'
@@ -61,8 +114,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            dist/HrvatkoMP3Downloader-Setup.exe
             dist/HrvatkoMP3Downloader.exe
-            SHA256SUMS.txt
+            dist/SHA256SUMS.txt
           overwrite_files: true
           fail_on_unmatched_files: true
 
@@ -77,5 +131,6 @@ jobs:
           overwrite_files: true
           fail_on_unmatched_files: true
           files: |
+            dist/HrvatkoMP3Downloader-Setup.exe
             dist/HrvatkoMP3Downloader.exe
-            SHA256SUMS.txt
+            dist/SHA256SUMS.txt

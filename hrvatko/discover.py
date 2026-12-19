@@ -22,7 +22,7 @@ MEDIA_RE = re.compile(
     r"""(?P<url>https?://[^\s"'<>\\]+?\.(?:mp4|webm|m3u8|mov|mkv|m4v|mpd)(?:\?[^\s"'<>\\]*)?)""",
     re.I,
 )
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.5"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.6"
 MAX_HTML_BYTES = 2_000_000
 
 

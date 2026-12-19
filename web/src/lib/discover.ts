@@ -203,7 +203,7 @@ export async function fetchHtml(url: string): Promise<string> {
   }
   const response = await fetch(url, {
     redirect: "follow",
-    headers: { "User-Agent": "HrvatkoMP3Downloader/0.3.5", Accept: "text/html,application/xhtml+xml" },
+    headers: { "User-Agent": "HrvatkoMP3Downloader/0.3.6", Accept: "text/html,application/xhtml+xml" },
     signal: AbortSignal.timeout(15000),
   });
   const buffer = Buffer.from(await response.arrayBuffer());

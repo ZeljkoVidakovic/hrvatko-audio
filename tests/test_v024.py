@@ -21,11 +21,11 @@ ICO_SIZES = {(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256,
 
 class VersionTests(unittest.TestCase):
     def test_version_is_024(self):
-        self.assertEqual(__version__, "0.3.5")
+        self.assertEqual(__version__, "0.3.6")
         web_pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "0.3.5"', web_pkg)
+        self.assertIn('"version": "0.3.6"', web_pkg)
         updates = (ROOT / "web" / "src" / "lib" / "updates.ts").read_text(encoding="utf-8")
-        self.assertIn('APP_VERSION = "0.3.5"', updates)
+        self.assertIn('APP_VERSION = "0.3.6"', updates)
 
 
 class FrozenBarcodeTests(unittest.TestCase):

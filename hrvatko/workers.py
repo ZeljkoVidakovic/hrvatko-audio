@@ -445,6 +445,32 @@ class ReleaseCheckWorker(QThread):
         self.finished_check.emit(check_for_updates())
 
 
+class SelfUpdateWorker(QThread):
+    progress = Signal(int, str)
+    finished_update = Signal(object)
+
+    def __init__(self, release: dict | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self.release = release or {}
+
+    def run(self) -> None:
+        from hrvatko.self_update import SelfUpdateError
+        from hrvatko.updater import run_self_update
+
+        def _progress(percent: int, status: str) -> None:
+            self.progress.emit(percent, status)
+
+        try:
+            plan = run_self_update(self.release, progress=_progress)
+            self.finished_update.emit({"ok": True, "plan": plan, "error": "", "key": ""})
+        except SelfUpdateError as exc:
+            self.finished_update.emit({"ok": False, "plan": {}, "error": str(exc), "key": exc.key})
+        except Exception as exc:
+            self.finished_update.emit(
+                {"ok": False, "plan": {}, "error": str(exc) or "Update failed.", "key": "update_apply_failed"}
+            )
+
+
 class SignInWaitWorker(QThread):
     finished_wait = Signal(bool, str)
 
