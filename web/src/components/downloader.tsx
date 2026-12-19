@@ -8,8 +8,25 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
+import { DONATION, EXE_URL, RELEASES_URL } from "@/lib/hub30";
+
+type SiteDonation = {
+  titleEn: string;
+  titleHr: string;
+  messageEn: string;
+  messageHr: string;
+  recipient: string;
+  iban: string;
+  model: string;
+  amount: string;
+  description: string;
+  email: string;
+  exeUrl: string;
+  barcode: string;
+};
 import { t, type Lang } from "@/lib/i18n";
 import { tabNeedsCloseConfirm, tabTitle } from "@/lib/queues";
+import { APP_VERSION } from "@/lib/updates";
 
 type Track = {
   id: string;
@@ -46,6 +63,17 @@ type Snapshot = {
   useArchive: boolean;
   concurrency: number;
   error?: string;
+};
+
+const STATUS_KEY: Record<string, string> = {
+  Queued: "status_queued",
+  Downloading: "status_downloading",
+  "Retrying (fallback)": "status_retrying",
+  Converting: "status_converting",
+  Done: "status_done",
+  Failed: "status_failed",
+  "Private video": "status_private",
+  Unavailable: "status_unavailable",
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -87,6 +115,12 @@ export function Downloader() {
   const [closeTab, setCloseTab] = useState<Tab | null>(null);
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
+  const [donateOpen, setDonateOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<{ status: string; latest?: string; error?: string } | null>(null);
+  const [updateLinks, setUpdateLinks] = useState<{ exe: string; notes: string } | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [copied, setCopied] = useState("");
+  const [site, setSite] = useState<SiteDonation | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -103,6 +137,10 @@ export function Downloader() {
       setInstrLang(saved);
     }
     refresh().catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load the queue."));
+    fetch("/api/site-config", { credentials: "same-origin" })
+      .then((response) => response.json())
+      .then((data: SiteDonation) => setSite(data))
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -184,8 +222,78 @@ export function Downloader() {
           <Button variant="outline" onClick={() => { setSettingsTab("general"); setSettingsOpen(true); }}>
             {t(lang, "settings")}
           </Button>
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const response = await fetch("/api/updates", { credentials: "same-origin" });
+                const data = (await response.json()) as {
+                  ok?: boolean;
+                  status?: string;
+                  latest?: string;
+                  message?: string;
+                  exeUrl?: string;
+                  notesUrl?: string;
+                };
+                if (!data.ok) {
+                  setUpdateLinks(null);
+                  setUpdateResult({ status: "error", error: data.message || "GitHub" });
+                } else if (data.status === "current") {
+                  setUpdateLinks(null);
+                  setUpdateResult({ status: "current" });
+                } else {
+                  setUpdateResult({ status: "update", latest: data.latest || "" });
+                  setUpdateLinks({ exe: data.exeUrl || EXE_URL, notes: data.notesUrl || RELEASES_URL });
+                }
+              } catch (err) {
+                setUpdateLinks(null);
+                setUpdateResult({ status: "error", error: err instanceof Error ? err.message : "GitHub" });
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t(lang, "check_updates")}
+          </Button>
+          <a href={site?.exeUrl || EXE_URL}>
+            <Button>{t(lang, "download_desktop")}</Button>
+          </a>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setCopied("");
+              setDonateOpen(true);
+              fetch("/api/site-config", { credentials: "same-origin" })
+                .then((response) => response.json())
+                .then((data: SiteDonation) => setSite(data))
+                .catch(() => undefined);
+            }}
+          >
+            {t(lang, "donate")}
+          </Button>
         </div>
       </header>
+
+      {updateResult ? (
+        <div className="rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm">
+          <p>
+            {updateResult.status === "current"
+              ? t(lang, "up_to_date").replace("{version}", APP_VERSION)
+              : updateResult.status === "update"
+                ? t(lang, "update_available").replace("{version}", updateResult.latest || "")
+                : t(lang, "update_failed").replace("{error}", updateResult.error || "GitHub")}
+          </p>
+          {updateLinks ? (
+            <p className="mt-2 flex flex-wrap gap-3">
+              <a className="text-sky-400 underline" href={updateLinks.exe}>{t(lang, "download_update")}</a>
+              <a className="text-sky-400 underline" href={updateLinks.notes}>{t(lang, "release_notes")}</a>
+              <a className="text-sky-400 underline" href={RELEASES_URL}>{t(lang, "releases_fallback")}</a>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {snapshot && !snapshot.binaries.ok ? (
         <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-100">
@@ -291,6 +399,13 @@ export function Downloader() {
             <Button variant="outline" disabled={active.running || busy} onClick={() => void post("/api/queue/clear", { tabId: active.id })}>
               {t(lang, "clear")}
             </Button>
+            <Button
+              variant="outline"
+              disabled={busy || selected.length === 0}
+              onClick={() => void post("/api/queue/remove", { tabId: active.id, trackIds: selected }).then(() => { setSelected([]); setMessage(""); })}
+            >
+              {t(lang, "remove_selected")}
+            </Button>
           </div>
           <div className="flex items-center justify-between text-sm text-muted-foreground">
             <span>
@@ -303,22 +418,34 @@ export function Downloader() {
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr>
+                  <th className="px-3 py-2"></th>
                   <th className="px-3 py-2">#</th>
-                  <th className="px-3 py-2">Title</th>
-                  <th className="px-3 py-2">Quality</th>
-                  <th className="px-3 py-2">Progress</th>
-                  <th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2">Error</th>
+                  <th className="px-3 py-2">{t(lang, "col_title")}</th>
+                  <th className="px-3 py-2">{t(lang, "col_quality")}</th>
+                  <th className="px-3 py-2">{t(lang, "col_progress")}</th>
+                  <th className="px-3 py-2">{t(lang, "col_status")}</th>
+                  <th className="px-3 py-2">{t(lang, "col_error")}</th>
+                  <th className="px-3 py-2"></th>
                 </tr>
               </thead>
               <tbody>
                 {!snapshot ? (
-                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={6}>{t(lang, "loading")}</td></tr>
+                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, "loading")}</td></tr>
                 ) : active.tracks.length === 0 ? (
-                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={6}>{t(lang, "empty")}</td></tr>
+                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, "empty")}</td></tr>
                 ) : (
                   active.tracks.map((track, index) => (
                     <tr key={track.id} className="border-t border-border/60">
+                      <td className="px-3 py-2">
+                        <Checkbox
+                          checked={selected.includes(track.id)}
+                          onCheckedChange={(checked) =>
+                            setSelected((current) =>
+                              checked === true ? [...current, track.id] : current.filter((id) => id !== track.id),
+                            )
+                          }
+                        />
+                      </td>
                       <td className="px-3 py-2">{index + 1}</td>
                       <td className="px-3 py-2">
                         <div className="font-medium">{track.title}</div>
@@ -327,9 +454,19 @@ export function Downloader() {
                       <td className="px-3 py-2">{track.quality}</td>
                       <td className="px-3 py-2"><Progress value={track.progress} /></td>
                       <td className={`px-3 py-2 ${STATUS_CLASS[track.failLabel || track.status] ?? ""}`}>
-                        <Badge variant="outline">{track.failLabel || track.status}</Badge>
+                        <Badge variant="outline">{t(lang, STATUS_KEY[track.failLabel || track.status] || "") || track.failLabel || track.status}</Badge>
                       </td>
                       <td className="max-w-56 truncate px-3 py-2 text-xs text-muted-foreground" title={track.error}>{track.error}</td>
+                      <td className="px-3 py-2">
+                        <button
+                          type="button"
+                          aria-label={t(lang, "remove")}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                          onClick={() => void post("/api/queue/remove", { tabId: active.id, trackIds: [track.id] }).then(() => setMessage(""))}
+                        >
+                          ×
+                        </button>
+                      </td>
                     </tr>
                   ))
                 )}
@@ -381,6 +518,10 @@ export function Downloader() {
                   value={snapshot?.concurrency ?? 2}
                   onChange={(event) => void post("/api/queue", { concurrency: Number(event.target.value) })}
                 />
+                <p className="text-sm">
+                  {t(lang, "contact")}:{" "}
+                  <a className="text-sky-400 underline" href={`mailto:${site?.email || DONATION.email}`}>{site?.email || DONATION.email}</a>
+                </p>
               </div>
             ) : null}
             {settingsTab === "youtube" ? (
@@ -441,6 +582,71 @@ export function Downloader() {
             ) : null}
             <div className="mt-4 flex justify-end">
               <Button variant="outline" onClick={() => setSettingsOpen(false)}>{t(lang, "cancel")}</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <footer className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+        <a className="text-sky-400 underline" href={site?.exeUrl || EXE_URL}>{t(lang, "download_desktop")}</a>
+        <a className="underline" href={RELEASES_URL}>{t(lang, "releases_fallback")}</a>
+        <a className="underline" href={`mailto:${site?.email || DONATION.email}`}>{site?.email || DONATION.email}</a>
+        <a className="underline" href="/admin">{t(lang, "admin_link")}</a>
+      </footer>
+
+      {donateOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
+            <h2 className="text-center text-xl font-semibold">{lang === "hr" ? site?.titleHr || t(lang, "donate_beer") : site?.titleEn || t(lang, "donate_beer")}</h2>
+            <p className="mb-3 text-center text-sm text-muted-foreground">{lang === "hr" ? site?.messageHr || t(lang, "donate_sub") : site?.messageEn || t(lang, "donate_sub")}</p>
+            <div className="rounded-lg bg-white p-4">
+              <img src={site?.barcode || "/hub3a.png"} alt="HUB3A PDF417" className="mx-auto h-auto w-full" />
+            </div>
+            <p className="mt-2 text-center text-sm text-muted-foreground">{t(lang, "donate_scan")}</p>
+            <dl className="mt-3 flex flex-col gap-2 text-sm">
+              {[
+                [t(lang, "recipient"), site?.recipient || DONATION.recipient],
+                [t(lang, "iban"), site?.iban || DONATION.iban],
+                [t(lang, "model"), site?.model || DONATION.model],
+                [t(lang, "amount"), `${site?.amount || DONATION.amount} EUR`],
+                [t(lang, "description"), site?.description || DONATION.description],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-center justify-between gap-2">
+                  <div>
+                    <dt className="text-muted-foreground">{label}</dt>
+                    <dd className="font-medium">{value}</dd>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(value);
+                      setCopied(value);
+                    }}
+                  >
+                    {copied === value ? t(lang, "copied") : t(lang, "copy")}
+                  </Button>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-2 text-xs text-muted-foreground">{t(lang, "amount_note")}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+              <span>{t(lang, "contact")}:</span>
+              <a className="text-sky-400 underline" href={`mailto:${site?.email || DONATION.email}`}>{site?.email || DONATION.email}</a>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={async () => {
+                  const email = site?.email || DONATION.email;
+                  await navigator.clipboard.writeText(email);
+                  setCopied(email);
+                }}
+              >
+                {copied === (site?.email || DONATION.email) ? t(lang, "copied") : t(lang, "copy_email")}
+              </Button>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Button variant="outline" onClick={() => setDonateOpen(false)}>{t(lang, "close")}</Button>
             </div>
           </div>
         </div>

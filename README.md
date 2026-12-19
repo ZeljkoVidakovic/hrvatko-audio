@@ -10,6 +10,9 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 - Parallel playlist and single-song queues, with a global concurrent-download limit
 - YouTube sign-in through a dedicated Edge or Chrome profile. The desktop app exports cookies through the browser DevTools protocol into `cookies.txt`, because Windows Chrome and Edge lock and encrypt their cookie database. The web app uses a per-visitor `cookies.txt` upload instead of a server-side browser.
 - Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
+- Remove a track with the row `×`, or on the desktop with Delete, right-click, or Remove Selected. Removing a download cancels that track and frees its slot
+- Check for Updates against the GitHub release, and download the Windows `.exe`
+- Donate / Support opens a Croatian HUB3A PDF417 barcode and copyable payment details
 - English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
 - Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC
@@ -41,6 +44,8 @@ cd web
 npm install
 npm run dev
 ```
+
+Admin donation settings are edited at `/admin`. Copy `web/.env.example` to `web/.env.local` and set `HRVATKO_ADMIN_USER`, `HRVATKO_ADMIN_PASSWORD`, and `HRVATKO_ADMIN_SECRET`. Saved settings go to `web/data/site-config.json`, which is not committed. If those variables are unset, admin login stays disabled.
 
 ## Run from source
 

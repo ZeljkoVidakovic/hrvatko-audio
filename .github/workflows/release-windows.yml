@@ -29,6 +29,7 @@ jobs:
       - name: Run tests
         env:
           PYTHONPATH: .
+          QT_QPA_PLATFORM: offscreen
         run: pytest
 
       - name: Build Windows executable

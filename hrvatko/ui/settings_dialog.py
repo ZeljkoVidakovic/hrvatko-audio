@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from hrvatko.binaries import check_binaries
+from hrvatko.hub30 import CONTACT_EMAIL
 from hrvatko.config import save_config
 from hrvatko.i18n import language, set_language, t
 from hrvatko.workers import AuthTestWorker, SignInWaitWorker
@@ -104,6 +105,11 @@ class SettingsDialog(QDialog):
         self.language_label = QLabel()
         form.addRow(self.language_label, self.language_combo)
         layout.addLayout(form)
+        self.contact_label = QLabel()
+        self.contact_email = QLabel(f'<a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>')
+        self.contact_email.setOpenExternalLinks(True)
+        layout.addWidget(self.contact_label)
+        layout.addWidget(self.contact_email)
         layout.addStretch(1)
 
     def _build_youtube(self) -> None:
@@ -171,6 +177,7 @@ class SettingsDialog(QDialog):
         self.concurrency.setToolTip(t("concurrent_tip"))
         self.delay_label.setText(t("delay"))
         self.language_label.setText(t("language"))
+        self.contact_label.setText(t("contact"))
         self.yt_intro.setText(t("yt_intro"))
         self.sign_in_btn.setText(t("sign_in"))
         self.test_btn.setText(t("test_signin"))

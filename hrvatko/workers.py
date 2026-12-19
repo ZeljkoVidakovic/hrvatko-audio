@@ -335,6 +335,15 @@ class UpdateWorker(QThread):
         self.finished_text.emit(text or "Update finished with no output.", result.returncode == 0)
 
 
+class ReleaseCheckWorker(QThread):
+    finished_check = Signal(object)
+
+    def run(self) -> None:
+        from hrvatko.updates import check_for_updates
+
+        self.finished_check.emit(check_for_updates())
+
+
 class SignInWaitWorker(QThread):
     finished_wait = Signal(bool, str)
 
@@ -460,6 +469,14 @@ class DownloadManager(QObject):
 
     def stopped_by_user(self) -> bool:
         return self._stopped_by_user and not self._running
+
+    def cancel_track(self, uid: str) -> None:
+        if uid in self._pending:
+            self._pending.remove(uid)
+        self._tracks.pop(uid, None)
+        worker = self._workers.get(uid)
+        if worker:
+            worker.stop()
 
     def active_count(self) -> int:
         return len(self._workers)

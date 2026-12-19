@@ -4,6 +4,7 @@
 from PyInstaller.utils.hooks import collect_all
 
 datas, binaries, hiddenimports = collect_all("PySide6")
+datas.append(("hrvatko/assets/hub3a.png", "hrvatko/assets"))
 
 a = Analysis(
     ["main.py"],

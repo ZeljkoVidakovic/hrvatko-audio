@@ -49,6 +49,7 @@ type SessionState = {
   outputDir: string;
   cookiesFile: string;
   active: Map<string, ChildProcess>;
+  cancelled: Set<string>;
 };
 
 const MAX_URLS = 20;
@@ -78,13 +79,18 @@ function createSession(sid: string): SessionState {
     outputDir,
     cookiesFile: "",
     active: new Map(),
+    cancelled: new Set(),
   };
 }
 
 function state(sid: string): SessionState {
   const store = sessions();
   const existing = store.get(sid);
-  if (existing) return existing;
+  if (existing) {
+    if (!existing.cancelled) existing.cancelled = new Set();
+    if (!existing.active) existing.active = new Map();
+    return existing;
+  }
   const created = createSession(sid);
   store.set(sid, created);
   return created;
@@ -325,6 +331,21 @@ export function retryTab(sid: string, tabId: string) {
   return startTab(sid, tabId);
 }
 
+export function removeTracks(sid: string, tabId: string, trackIds: string[]) {
+  const session = state(sid);
+  const tab = findTab(session, tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  const ids = new Set(trackIds.filter((id) => typeof id === "string" && id));
+  if (!ids.size) throw new Error("Select at least one track to remove.");
+  for (const track of tab.tracks) {
+    if (!ids.has(track.id)) continue;
+    session.cancelled.add(track.id);
+    session.active.get(track.id)?.kill("SIGTERM");
+  }
+  tab.tracks = tab.tracks.filter((track) => !ids.has(track.id));
+  return snapshot(sid);
+}
+
 export function clearTab(sid: string, tabId: string) {
   const tab = findTab(state(sid), tabId);
   if (!tab) throw new Error("That tab is gone.");
@@ -454,6 +475,12 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
   }
   let last = "Download failed.";
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (session.cancelled.has(track.id) || !tab.tracks.some((item) => item.id === track.id)) {
+      session.cancelled.delete(track.id);
+      maybeIdle(session, tab);
+      pump(session);
+      return;
+    }
     if (tab.stopping) {
       track.status = "Queued";
       return;
@@ -462,7 +489,10 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
     if (attempt > 0) log(session, `Retrying ${track.title} with fallback ${attempt + 1}/3`);
     const result = await runDownload(session, track, binaries.ytdlp, binaries.ffmpeg, true, attempt);
     if (result.stopped) {
-      track.status = "Queued";
+      if (!session.cancelled.has(track.id) && tab.tracks.some((item) => item.id === track.id)) {
+        track.status = "Queued";
+      }
+      session.cancelled.delete(track.id);
       maybeIdle(session, tab);
       pump(session);
       return;
@@ -479,7 +509,10 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
       log(session, `Thumbnail embedding failed for ${track.title}; retrying without thumbnail.`);
       const retry = await runDownload(session, track, binaries.ytdlp, binaries.ffmpeg, false, attempt);
       if (retry.stopped) {
-        track.status = "Queued";
+        if (!session.cancelled.has(track.id) && tab.tracks.some((item) => item.id === track.id)) {
+          track.status = "Queued";
+        }
+        session.cancelled.delete(track.id);
         maybeIdle(session, tab);
         pump(session);
         return;
@@ -565,6 +598,10 @@ function runDownload(
     child.stderr?.on("data", onChunk);
     child.on("close", (code) => {
       session.active.delete(track.id);
+      if (session.cancelled.has(track.id) || !tab?.tracks.some((item) => item.id === track.id)) {
+        resolvePromise({ ok: false, stopped: true, error: "Removed", note: "", output: collected });
+        return;
+      }
       if (tab?.stopping) {
         resolvePromise({ ok: false, stopped: true, error: "Stopped", note: "", output: collected });
         return;

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QProgressBar,
     QPushButton,
     QTableWidget,
@@ -39,6 +40,7 @@ class QueuePage(QWidget):
     retry_requested = Signal(str)
     clear_requested = Signal(str)
     open_requested = Signal()
+    remove_requested = Signal(str, object)
 
     def __init__(self, queue_id: str, kind: str, name: str, parent=None) -> None:
         super().__init__(parent)
@@ -61,6 +63,7 @@ class QueuePage(QWidget):
         self.stop_btn.setEnabled(False)
         self.retry_btn = QPushButton()
         self.clear_btn = QPushButton()
+        self.remove_btn = QPushButton()
         self.open_btn = QPushButton()
         for btn in (
             self.start_btn,
@@ -68,6 +71,7 @@ class QueuePage(QWidget):
             self.stop_btn,
             self.retry_btn,
             self.clear_btn,
+            self.remove_btn,
             self.open_btn,
         ):
             controls.addWidget(btn)
@@ -81,10 +85,12 @@ class QueuePage(QWidget):
         self.overall_bar.setRange(0, 100)
         layout.addWidget(self.overall_bar)
 
-        self.table = QTableWidget(0, 7)
+        self.table = QTableWidget(0, 8)
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -95,6 +101,7 @@ class QueuePage(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table, 1)
 
         self.start_btn.clicked.connect(lambda: self.start_requested.emit(self.queue_id))
@@ -102,7 +109,10 @@ class QueuePage(QWidget):
         self.stop_btn.clicked.connect(lambda: self.stop_requested.emit(self.queue_id))
         self.retry_btn.clicked.connect(lambda: self.retry_requested.emit(self.queue_id))
         self.clear_btn.clicked.connect(lambda: self.clear_requested.emit(self.queue_id))
+        self.remove_btn.clicked.connect(self.remove_selected)
         self.open_btn.clicked.connect(self.open_requested.emit)
+        self.table.customContextMenuRequested.connect(self._context_menu)
+        QShortcut(QKeySequence.StandardKey.Delete, self.table, self.remove_selected)
         self.retranslate()
 
     def retranslate(self) -> None:
@@ -111,6 +121,7 @@ class QueuePage(QWidget):
         self.stop_btn.setText(t("stop"))
         self.retry_btn.setText(t("retry_failed"))
         self.clear_btn.setText(t("clear_completed"))
+        self.remove_btn.setText(t("remove_selected"))
         self.open_btn.setText(t("open_output"))
         self.overall_bar.setFormat(t("overall"))
         self.table.setHorizontalHeaderLabels(
@@ -122,6 +133,7 @@ class QueuePage(QWidget):
                 t("col_speed"),
                 t("col_status"),
                 t("col_error"),
+                t("col_remove"),
             ]
         )
         self.refresh_summary()
@@ -238,8 +250,38 @@ class QueuePage(QWidget):
         error_item = QTableWidgetItem(track.error)
         error_item.setToolTip(track.error)
         self.table.setItem(row, 6, error_item)
+        remove = QPushButton("×")
+        remove.setToolTip(t("remove"))
+        remove.setFixedWidth(32)
+        remove.clicked.connect(lambda _checked=False, uid=track.uid: self.remove_requested.emit(self.queue_id, [uid]))
+        self.table.setCellWidget(row, 7, remove)
         self._write_status(row, track)
         self.table.setRowHeight(row, 32)
+
+    def selected_uids(self) -> list[str]:
+        rows = sorted({index.row() for index in self.table.selectionModel().selectedRows()})
+        uids: list[str] = []
+        for row in rows:
+            if 0 <= row < len(self.tracks):
+                uids.append(self.tracks[row].uid)
+        return uids
+
+    def remove_selected(self) -> None:
+        uids = self.selected_uids()
+        if uids:
+            self.remove_requested.emit(self.queue_id, uids)
+
+    def remove_uids(self, uids: list[str]) -> None:
+        drop = set(uids)
+        self.tracks = [track for track in self.tracks if track.uid not in drop]
+        self.rebuild()
+
+    def _context_menu(self, pos) -> None:
+        menu = QMenu(self)
+        action = QAction(t("remove_selected"), self)
+        action.triggered.connect(self.remove_selected)
+        menu.addAction(action)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
 
     def _write_status(self, row: int, track: Track) -> None:
         label = track.fail_label if track.status == TrackStatus.FAILED and track.fail_label else track.status.value

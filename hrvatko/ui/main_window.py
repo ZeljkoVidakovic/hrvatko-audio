@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from hrvatko import __app_name__
+from hrvatko import __app_name__, __version__
 from hrvatko.binaries import check_binaries
 from hrvatko.config import load_config, save_config
 from hrvatko.errors import classify_error, short_status
@@ -39,10 +39,12 @@ from hrvatko.queues import (
     tab_title,
     tab_visual_state,
 )
+from hrvatko.ui.donate_dialog import DonateDialog
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.tab_bar import StatusTabBar
-from hrvatko.workers import DownloadManager, ExpandWorker, SlotPool, UpdateWorker
+from hrvatko.updates import EXE_URL, NOTES_URL
+from hrvatko.workers import DownloadManager, ExpandWorker, ReleaseCheckWorker, SlotPool, UpdateWorker
 from hrvatko.youtube_auth import cookie_spec, signed_in
 from hrvatko.ytdlp import DownloadOptions, parse_urls
 
@@ -57,6 +59,8 @@ class MainWindow(QMainWindow):
         self.playlist_ids: dict[str, str] = {}
         self.expand_worker: ExpandWorker | None = None
         self.update_worker: UpdateWorker | None = None
+        self.release_worker: ReleaseCheckWorker | None = None
+        self._release_manual = False
         self.pool = SlotPool(int(self.config.get("concurrency", 2)))
         self.binaries = check_binaries(
             self.config.get("ytdlp_path", ""),
@@ -76,6 +80,7 @@ class MainWindow(QMainWindow):
         self._refresh_binary_banner()
         self._refresh_youtube_badge()
         QTimer.singleShot(200, self._startup_binary_check)
+        QTimer.singleShot(1200, lambda: self._check_release(manual=False))
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -98,6 +103,20 @@ class MainWindow(QMainWindow):
         header.addWidget(self.youtube_btn, 0, Qt.AlignmentFlag.AlignTop)
         header.addWidget(self.settings_btn, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(header)
+
+        actions = QHBoxLayout()
+        self.check_updates_btn = QPushButton()
+        self.download_app_btn = QPushButton()
+        self.download_app_btn.setObjectName("primaryButton")
+        self.donate_btn = QPushButton()
+        self.update_notice = QLabel()
+        self.update_notice.setObjectName("mutedLabel")
+        self.update_notice.setWordWrap(True)
+        actions.addWidget(self.check_updates_btn)
+        actions.addWidget(self.download_app_btn)
+        actions.addWidget(self.donate_btn)
+        actions.addWidget(self.update_notice, 1)
+        layout.addLayout(actions)
 
         self.banner = QFrame()
         self.banner.setObjectName("banner")
@@ -186,6 +205,9 @@ class MainWindow(QMainWindow):
         self.settings_btn.clicked.connect(lambda: self._open_settings(0))
         self.banner_settings.clicked.connect(lambda: self._open_settings(0))
         self.youtube_btn.clicked.connect(lambda: self._open_settings(1))
+        self.check_updates_btn.clicked.connect(lambda: self._check_release(manual=True))
+        self.download_app_btn.clicked.connect(self._open_desktop_download)
+        self.donate_btn.clicked.connect(self._open_donate)
         self.update_btn.clicked.connect(self._update_ytdlp)
         self.log_toggle.clicked.connect(self._toggle_log)
         self.folder_edit.editingFinished.connect(self._persist_from_controls)
@@ -195,6 +217,9 @@ class MainWindow(QMainWindow):
     def retranslate(self) -> None:
         self.subtitle.setText(t("app_subtitle"))
         self.settings_btn.setText(t("settings"))
+        self.check_updates_btn.setText(t("check_updates"))
+        self.download_app_btn.setText(t("download_desktop"))
+        self.donate_btn.setText(t("donate"))
         self.banner_settings.setText(t("open_settings"))
         self.paste_label.setText(t("paste_urls"))
         self.url_box.setPlaceholderText(t("url_placeholder"))
@@ -266,6 +291,7 @@ class MainWindow(QMainWindow):
         page.stop_requested.connect(self._stop_tab)
         page.retry_requested.connect(self._retry_tab)
         page.clear_requested.connect(self._clear_tab)
+        page.remove_requested.connect(self._remove_tracks)
         page.open_requested.connect(self._open_output)
         manager = DownloadManager(self.pool, self)
         manager.log.connect(self._append_log)
@@ -468,6 +494,22 @@ class MainWindow(QMainWindow):
         page.rebuild()
         self._start_tab(queue_id)
 
+    def _remove_tracks(self, queue_id: str, uids: object) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
+            return
+        ids = [str(uid) for uid in (uids or [])]
+        if not ids:
+            return
+        for uid in ids:
+            manager.cancel_track(uid)
+        page.remove_uids(ids)
+        if manager.is_running():
+            manager.pump()
+        self._refresh_tab_titles()
+        self._refresh_tab_state(queue_id)
+
     def _clear_tab(self, queue_id: str) -> None:
         page = self.pages.get(queue_id)
         manager = self.managers.get(queue_id)
@@ -574,6 +616,58 @@ class MainWindow(QMainWindow):
             )
             self.retranslate()
             self._append_log(t("settings_saved"))
+
+    def _open_desktop_download(self) -> None:
+        QDesktopServices.openUrl(QUrl(EXE_URL))
+
+    def _open_donate(self) -> None:
+        DonateDialog(self).exec()
+
+    def _check_release(self, manual: bool = True) -> None:
+        if self.release_worker and self.release_worker.isRunning():
+            return
+        self._release_manual = manual
+        self.check_updates_btn.setEnabled(False)
+        worker = ReleaseCheckWorker(self)
+        worker.finished_check.connect(self._on_release_check)
+        self.release_worker = worker
+        worker.start()
+
+    def _on_release_check(self, result: object) -> None:
+        self.check_updates_btn.setEnabled(True)
+        data = result if isinstance(result, dict) else {}
+        if not data.get("ok"):
+            message = t("update_failed", error=str(data.get("message") or "GitHub"))
+            self.update_notice.setText(message)
+            if self._release_manual:
+                QMessageBox.information(self, t("check_updates"), message)
+            else:
+                self._append_log(message)
+            return
+        if data.get("status") == "current":
+            text = t("up_to_date", version=__version__)
+            self.update_notice.setText(text)
+            if self._release_manual:
+                QMessageBox.information(self, t("check_updates"), text)
+            return
+        latest = str(data.get("latest") or "")
+        text = t("update_available", version=latest)
+        self.update_notice.setText(text)
+        if not self._release_manual:
+            self._append_log(text)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(t("check_updates"))
+        box.setText(text)
+        download = box.addButton(t("download_update"), QMessageBox.ButtonRole.AcceptRole)
+        notes = box.addButton(t("release_notes"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(t("close"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is download:
+            QDesktopServices.openUrl(QUrl(str(data.get("exe_url") or EXE_URL)))
+        elif clicked is notes:
+            QDesktopServices.openUrl(QUrl(str(data.get("notes_url") or NOTES_URL)))
 
     def _update_ytdlp(self) -> None:
         if not self.binaries.ytdlp:
