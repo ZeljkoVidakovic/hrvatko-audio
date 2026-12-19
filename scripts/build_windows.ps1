@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name "HrvatkoMP3Downloader" --collect-all PySide6 main.py
+python -m PyInstaller --noconfirm --clean build_windows.spec
 
 if (-not (Test-Path "dist\HrvatkoMP3Downloader.exe")) {
     throw "PyInstaller did not produce dist\HrvatkoMP3Downloader.exe"

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -22,6 +22,8 @@ from hrvatko.i18n import status_text, t
 from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
 from hrvatko.ui.styles import ERR, INFO, MUTED, OK, WARN
 from hrvatko.ytdlp import FORMAT_LABELS
+
+INSERT_CHUNK = 40
 
 STATUS_COLORS = {
     TrackStatus.QUEUED: MUTED,
@@ -50,6 +52,11 @@ class QueuePage(QWidget):
         self.tracks: list[Track] = []
         self.row_by_uid: dict[str, int] = {}
         self.format_key = "mp3"
+        self._batch_queue: list[Track] = []
+        self._batch_done = 0
+        self._batch_total = 0
+        self._batch_on_progress = None
+        self._batch_on_done = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
@@ -145,6 +152,55 @@ class QueuePage(QWidget):
         self._append_row(track)
         self.refresh_summary()
 
+    def add_tracks(self, tracks: list[Track], on_progress=None, on_done=None) -> None:
+        items = list(tracks)
+        if not items:
+            if on_done:
+                on_done()
+            return
+        if len(items) <= INSERT_CHUNK:
+            self.table.setUpdatesEnabled(False)
+            try:
+                for track in items:
+                    self.tracks.append(track)
+                    self._append_row(track)
+                self.refresh_summary()
+            finally:
+                self.table.setUpdatesEnabled(True)
+            if on_progress:
+                on_progress(len(items), len(items))
+            if on_done:
+                on_done()
+            return
+        self._batch_queue = items
+        self._batch_done = 0
+        self._batch_total = len(items)
+        self._batch_on_progress = on_progress
+        self._batch_on_done = on_done
+        self.table.setUpdatesEnabled(False)
+        self._insert_next_chunk()
+
+    def _insert_next_chunk(self) -> None:
+        chunk = self._batch_queue[:INSERT_CHUNK]
+        self._batch_queue = self._batch_queue[INSERT_CHUNK:]
+        for track in chunk:
+            self.tracks.append(track)
+            self._append_row(track)
+        self._batch_done += len(chunk)
+        self.refresh_summary()
+        if self._batch_on_progress:
+            self._batch_on_progress(self._batch_done, self._batch_total)
+        if self._batch_queue:
+            QTimer.singleShot(0, self._insert_next_chunk)
+            return
+        self.table.setUpdatesEnabled(True)
+        self.table.viewport().update()
+        done = self._batch_on_done
+        self._batch_on_done = None
+        self._batch_on_progress = None
+        if done:
+            done()
+
     def track(self, uid: str) -> Track | None:
         for item in self.tracks:
             if item.uid == uid:
@@ -152,11 +208,15 @@ class QueuePage(QWidget):
         return None
 
     def rebuild(self) -> None:
-        self.table.setRowCount(0)
-        self.row_by_uid.clear()
-        for track in self.tracks:
-            self._append_row(track)
-        self.refresh_summary()
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(0)
+            self.row_by_uid.clear()
+            for track in self.tracks:
+                self._append_row(track)
+            self.refresh_summary()
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def set_busy(self, busy: bool, paused: bool = False) -> None:
         self.start_btn.setEnabled(not busy)

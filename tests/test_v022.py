@@ -27,7 +27,7 @@ def decode_barcode(path: Path) -> str:
 
 class VersionTests(unittest.TestCase):
     def test_version_is_022(self):
-        self.assertEqual(__version__, "0.2.3")
+        self.assertEqual(__version__, "0.2.4")
 
     def test_newer_release_comparison(self):
         self.assertEqual(parse_version("v0.2.2"), (0, 2, 2))
@@ -100,9 +100,9 @@ class ParityTests(unittest.TestCase):
         self.assertTrue(keys_match())
         self.assertEqual(set(EN), set(HR))
         set_language("en")
-        self.assertEqual(t("up_to_date", version="0.2.3"), "You're up to date (v0.2.3)")
+        self.assertEqual(t("up_to_date", version="0.2.4"), "You're up to date (v0.2.4)")
         set_language("hr")
-        self.assertEqual(t("up_to_date", version="0.2.3"), "Imate najnoviju verziju (v0.2.3)")
+        self.assertEqual(t("up_to_date", version="0.2.4"), "Imate najnoviju verziju (v0.2.4)")
         self.assertEqual(t("donate"), "Doniraj / Podrži")
         set_language("en")
 

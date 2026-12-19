@@ -36,6 +36,8 @@ const EN: Record<string, string> = {
   log: "Live yt-dlp log",
   empty: "No tracks yet. Paste a YouTube URL and add it to the queue.",
   loading: "Loading queue…",
+  checking_playlist: "Checking / adding playlist…",
+  adding_tracks: "Adding {done} / {total} track(s)…",
   concurrent: "Global concurrent downloads",
   web_auth: "This shared web app cannot open a browser on the server. Upload your own cookies.txt. Each visitor keeps a separate queue and cookie file.",
   signin_hint: "Sign in to YouTube in Settings",
@@ -44,6 +46,7 @@ const EN: Record<string, string> = {
   col_progress: "Progress",
   col_status: "Status",
   col_error: "Error",
+  col_remove: "Remove",
   status_queued: "Queued",
   status_downloading: "Downloading",
   status_retrying: "Retrying (fallback)",
@@ -67,6 +70,8 @@ const EN: Record<string, string> = {
   donate_beer: "Da se nađe za pivo",
   donate_sub: "Buy me a beer / Support development",
   donate_scan: "Scan this barcode with your mobile banking app.",
+  donate_enlarge: "Click to enlarge",
+  donate_enlarge_title: "HUB3A barcode",
   recipient: "Recipient",
   iban: "IBAN",
   model: "Model",
@@ -138,6 +143,8 @@ const HR: Record<string, string> = {
   log: "Živi yt-dlp zapis",
   empty: "Još nema pjesama. Zalijepite YouTube URL i dodajte ga u red.",
   loading: "Učitavanje reda…",
+  checking_playlist: "Provjera / dodavanje playliste…",
+  adding_tracks: "Dodavanje pjesama: {done} / {total}…",
   concurrent: "Ukupna istodobna preuzimanja",
   web_auth: "Ova dijeljena web aplikacija ne može otvoriti preglednik na poslužitelju. Učitajte vlastitu datoteku cookies.txt. Svaki posjetitelj ima svoj red i kolačiće.",
   signin_hint: "Prijavite se na YouTube u Postavkama",
@@ -146,6 +153,7 @@ const HR: Record<string, string> = {
   col_progress: "Napredak",
   col_status: "Status",
   col_error: "Greška",
+  col_remove: "Ukloni",
   status_queued: "U redu",
   status_downloading: "Preuzimanje",
   status_retrying: "Ponavljanje (rezerva)",
@@ -169,6 +177,8 @@ const HR: Record<string, string> = {
   donate_beer: "Da se nađe za pivo",
   donate_sub: "Časti me pivom / podrži razvoj",
   donate_scan: "Skenirajte ovaj barkod mobilnom bankarskom aplikacijom.",
+  donate_enlarge: "Kliknite za povećanje",
+  donate_enlarge_title: "HUB3A barkod",
   recipient: "Primatelj",
   iban: "IBAN",
   model: "Model",
@@ -207,7 +217,9 @@ const HR: Record<string, string> = {
 export const WEB_STRINGS = { en: EN, hr: HR };
 
 export function t(lang: Lang, key: string): string {
-  return WEB_STRINGS[lang][key] || EN[key] || key;
+  if (key in WEB_STRINGS[lang]) return WEB_STRINGS[lang][key];
+  if (key in EN) return EN[key];
+  return key;
 }
 
 export function webKeysMatch(): boolean {

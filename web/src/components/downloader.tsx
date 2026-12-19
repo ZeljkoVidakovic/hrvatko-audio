@@ -106,6 +106,8 @@ export function Downloader() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [activeId, setActiveId] = useState("singles");
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addingCount, setAddingCount] = useState(0);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [logOpen, setLogOpen] = useState(true);
@@ -116,6 +118,7 @@ export function Downloader() {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [donateOpen, setDonateOpen] = useState(false);
+  const [barcodeZoom, setBarcodeZoom] = useState(false);
   const [updateResult, setUpdateResult] = useState<{ status: string; latest?: string; error?: string } | null>(null);
   const [updateLinks, setUpdateLinks] = useState<{ exe: string; notes: string } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -184,6 +187,17 @@ export function Downloader() {
     if (snapshot && !snapshot.tabs.some((tab) => tab.id === activeId)) setActiveId("singles");
   }, [snapshot, activeId]);
 
+  useEffect(() => {
+    if (!barcodeZoom && !donateOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (barcodeZoom) setBarcodeZoom(false);
+      else setDonateOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [barcodeZoom, donateOpen]);
+
   function changeLang(next: Lang) {
     setLang(next);
     setInstrLang(next);
@@ -209,11 +223,14 @@ export function Downloader() {
       : Math.round(summaryTracks.reduce((sum, track) => sum + (track.status === "Done" ? 100 : track.progress), 0) / summaryTracks.length);
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-6 md:px-6">
+    <div className="relative mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-6 md:px-6">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Hrvatko MP3 Downloader</h1>
-          <p className="text-sm text-muted-foreground">{t(lang, "subtitle")}</p>
+        <div className="flex items-start gap-3">
+          <img src="/icon.png" alt="" className="h-12 w-12 rounded-xl" />
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight">Hrvatko MP3 Downloader</h1>
+            <p className="text-sm text-muted-foreground">{t(lang, "subtitle")}</p>
+          </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => { setSettingsTab("youtube"); setSettingsOpen(true); }}>
@@ -312,18 +329,28 @@ export function Downloader() {
           />
           <div className="flex flex-wrap items-center gap-3">
             <Button
-              disabled={busy}
+              disabled={busy || adding}
               onClick={async () => {
-                const next = await post("/api/queue", {
-                  urls,
-                  format: snapshot?.format ?? "mp3",
-                  useArchive: snapshot?.useArchive ?? true,
-                });
-                if (next) {
-                  setUrls("");
-                  const playlist = next.tabs.find((tab) => tab.kind === "playlist");
-                  if (playlist) setActiveId(playlist.id);
-                  setMessage(`${next.tabs.reduce((sum, tab) => sum + tab.tracks.length, 0)}`);
+                setAdding(true);
+                setAddingCount(0);
+                try {
+                  const next = await post("/api/queue", {
+                    urls,
+                    format: snapshot?.format ?? "mp3",
+                    useArchive: snapshot?.useArchive ?? true,
+                  });
+                  if (next) {
+                    const total = next.tabs.reduce((sum, tab) => sum + tab.tracks.length, 0);
+                    setAddingCount(total);
+                    setUrls("");
+                    const playlist = next.tabs.find((tab) => tab.kind === "playlist");
+                    if (playlist) setActiveId(playlist.id);
+                    setMessage(`${total}`);
+                    await new Promise((resolve) => window.setTimeout(resolve, 450));
+                  }
+                } finally {
+                  setAdding(false);
+                  setAddingCount(0);
                 }
               }}
             >
@@ -425,7 +452,7 @@ export function Downloader() {
                   <th className="px-3 py-2">{t(lang, "col_progress")}</th>
                   <th className="px-3 py-2">{t(lang, "col_status")}</th>
                   <th className="px-3 py-2">{t(lang, "col_error")}</th>
-                  <th className="px-3 py-2"></th>
+                  <th className="px-3 py-2">{t(lang, "col_remove")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -594,14 +621,34 @@ export function Downloader() {
         <a className="underline" href="/admin">{t(lang, "admin_link")}</a>
       </footer>
 
-      {donateOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
+      {donateOpen && !barcodeZoom ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          onClick={() => {
+            setDonateOpen(false);
+            setBarcodeZoom(false);
+          }}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-lg overflow-auto rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700"
+            onClick={(event) => event.stopPropagation()}
+          >
             <h2 className="text-center text-xl font-semibold">{lang === "hr" ? site?.titleHr || t(lang, "donate_beer") : site?.titleEn || t(lang, "donate_beer")}</h2>
             <p className="mb-3 text-center text-sm text-muted-foreground">{lang === "hr" ? site?.messageHr || t(lang, "donate_sub") : site?.messageEn || t(lang, "donate_sub")}</p>
-            <div className="rounded-lg bg-white p-4">
-              <img src={site?.barcode || "/hub3a.png"} alt="HUB3A PDF417" className="mx-auto h-auto w-full" />
-            </div>
+            <button
+              type="button"
+              className="block w-full cursor-pointer rounded-lg bg-white p-4"
+              title={t(lang, "donate_enlarge")}
+              onClick={() => setBarcodeZoom(true)}
+            >
+              <img
+                src={site?.barcode || "/hub3a.png"}
+                alt="HUB3A PDF417"
+                className="mx-auto h-auto w-full"
+                style={{ imageRendering: "pixelated" }}
+              />
+            </button>
+            <p className="mt-2 text-center text-xs text-muted-foreground">{t(lang, "donate_enlarge")}</p>
             <p className="mt-2 text-center text-sm text-muted-foreground">{t(lang, "donate_scan")}</p>
             <dl className="mt-3 flex flex-col gap-2 text-sm">
               {[
@@ -652,6 +699,31 @@ export function Downloader() {
         </div>
       ) : null}
 
+      {barcodeZoom ? (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-6 sm:p-10"
+          onClick={() => setBarcodeZoom(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t(lang, "donate_enlarge_title")}
+        >
+          <div
+            className="flex max-h-[95vh] w-full max-w-5xl flex-col items-center gap-4"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="w-full rounded-xl bg-white p-8 sm:p-12">
+              <img
+                src={site?.barcode || "/hub3a.png"}
+                alt="HUB3A PDF417"
+                className="mx-auto h-auto w-full"
+                style={{ imageRendering: "pixelated" }}
+              />
+            </div>
+            <Button className="bg-zinc-100 text-zinc-950 hover:bg-white" onClick={() => setBarcodeZoom(false)}>{t(lang, "close")}</Button>
+          </div>
+        </div>
+      ) : null}
+
       {closeTab ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-md rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
@@ -673,6 +745,20 @@ export function Downloader() {
                 {t(lang, "confirm")}
               </Button>
             </div>
+          </div>
+        </div>
+      ) : null}
+
+      {adding ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60">
+          <div className="rounded-xl bg-zinc-950/95 px-8 py-6 text-center ring-1 ring-zinc-700">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-zinc-600 border-t-sky-400" />
+            <p className="font-semibold">{t(lang, "checking_playlist")}</p>
+            {addingCount ? (
+              <p className="mt-1 text-sm text-muted-foreground">
+                {t(lang, "adding_tracks").replace("{done}", String(addingCount)).replace("{total}", String(addingCount))}
+              </p>
+            ) : null}
           </div>
         </div>
       ) : null}

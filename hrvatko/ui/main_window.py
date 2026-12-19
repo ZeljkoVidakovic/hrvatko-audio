@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
+from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -41,7 +41,9 @@ from hrvatko.queues import (
     tab_title,
     tab_visual_state,
 )
+from hrvatko.resources import app_icon_file, app_logo_file
 from hrvatko.ui.donate_dialog import DonateDialog
+from hrvatko.ui.loading_overlay import LoadingOverlay
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.tab_bar import StatusTabBar
@@ -73,6 +75,9 @@ class MainWindow(QMainWindow):
         self.managers: dict[str, DownloadManager] = {}
         self.playlist_ids: dict[str, str] = {}
         self.expand_worker: ExpandWorker | None = None
+        self._pending_inserts = 0
+        self._expand_finished = False
+        self._expand_added = 0
         self.update_worker: UpdateWorker | None = None
         self.release_worker: ReleaseCheckWorker | None = None
         self._release_manual = False
@@ -83,6 +88,9 @@ class MainWindow(QMainWindow):
         )
 
         self.setWindowTitle(__app_name__)
+        icon_path = app_icon_file()
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self.resize(
             int(self.config.get("window_width", 1280)),
             int(self.config.get("window_height", 820)),
@@ -111,6 +119,18 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
 
         header = QHBoxLayout()
+        self.logo_label = QLabel()
+        self.logo_label.setFixedSize(48, 48)
+        icon_path = app_logo_file()
+        if icon_path.is_file():
+            from PySide6.QtGui import QPixmap
+
+            logo = QPixmap(str(icon_path))
+            if not logo.isNull():
+                self.logo_label.setPixmap(
+                    logo.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                )
+        header.addWidget(self.logo_label, 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         self.title_label = QLabel(__app_name__)
         self.title_label.setObjectName("titleLabel")
@@ -215,6 +235,8 @@ class MainWindow(QMainWindow):
         log_layout.addWidget(self.log_view)
         layout.addWidget(log_wrap)
         self._log_visible = True
+        self.overlay = LoadingOverlay(self)
+        self.overlay.hide()
 
         QShortcut(QKeySequence("Ctrl+Return"), self, self._add_to_queue)
         QShortcut(QKeySequence("Ctrl+O"), self, self._browse_folder)
@@ -262,6 +284,8 @@ class MainWindow(QMainWindow):
         self.log_label.setText(t("live_log"))
         self.log_toggle.setText(t("hide_log") if self._log_visible else t("show_log"))
         self.youtube_btn.setToolTip(t("youtube_badge_tip"))
+        if hasattr(self, "overlay"):
+            self.overlay.retranslate()
         for page in self.pages.values():
             page.retranslate()
         self._refresh_tab_titles()
@@ -362,7 +386,11 @@ class MainWindow(QMainWindow):
             return
         browser, cookies_file = cookie_spec(self.config)
         self.add_btn.setEnabled(False)
-        self.resolve_label.setText(t("reading_urls"))
+        self.resolve_label.setText(t("checking_playlist"))
+        self._pending_inserts = 0
+        self._expand_finished = False
+        self._expand_added = 0
+        self.overlay.show_checking()
         worker = ExpandWorker(urls, self.binaries.ytdlp, browser, cookies_file, self)
         worker.log.connect(self._append_log)
         worker.url_tracks.connect(self._on_url_tracks)
@@ -374,10 +402,22 @@ class MainWindow(QMainWindow):
     def _on_url_tracks(self, url: str, tracks: object) -> None:
         items = list(tracks) if isinstance(tracks, list) else []
         page = self._page_for_url(url, items)
-        for track in items:
-            page.add_track(track)
-        self._refresh_tab_titles()
-        self._refresh_tab_state(page.queue_id)
+        self._pending_inserts += 1
+        if self.overlay.isVisible():
+            self.overlay.show_adding(0, len(items))
+
+        def _progress(done: int, total: int) -> None:
+            if self.overlay.isVisible():
+                self.overlay.show_adding(done, total)
+            self.resolve_label.setText(t("adding_tracks", done=done, total=total))
+
+        def _done() -> None:
+            self._refresh_tab_titles()
+            self._refresh_tab_state(page.queue_id)
+            self._pending_inserts = max(0, self._pending_inserts - 1)
+            self._finish_expand_if_ready()
+
+        page.add_tracks(items, on_progress=_progress, on_done=_done)
 
     def _on_url_failed(self, url: str, error: str) -> None:
         label = short_status(error)
@@ -391,10 +431,19 @@ class MainWindow(QMainWindow):
         self._refresh_tab_state(page.queue_id)
 
     def _on_expand_finished(self, added: int) -> None:
+        self._expand_finished = True
+        self._expand_added = added
+        self._finish_expand_if_ready()
+
+    def _finish_expand_if_ready(self) -> None:
+        if not self._expand_finished or self._pending_inserts:
+            return
+        added = self._expand_added
         self.add_btn.setEnabled(True)
         self.resolve_label.setText(t("added_tracks", count=added))
         if added:
             self.url_box.clear()
+        self.overlay.hide()
         self._refresh_tab_titles()
 
     def _find_page(self, uid: str) -> QueuePage | None:
@@ -646,6 +695,9 @@ class MainWindow(QMainWindow):
             )
             self.retranslate()
             self._append_log(t("settings_saved"))
+        else:
+            set_language(str(self.config.get("language", "en")))
+            self.retranslate()
 
     def _open_desktop_download(self) -> None:
         QDesktopServices.openUrl(QUrl(EXE_URL))
@@ -740,6 +792,11 @@ class MainWindow(QMainWindow):
         self.config["format"] = self.format_combo.currentData()
         self.config["use_archive"] = self.archive_check.isChecked()
         save_config(self.config)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "overlay"):
+            self.overlay.setGeometry(self.rect())
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._startup_binary_timer.stop()

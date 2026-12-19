@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 from hrvatko.binaries import check_binaries
 from hrvatko.hub30 import CONTACT_EMAIL
 from hrvatko.config import save_config
+from hrvatko.resources import app_icon_file
 from hrvatko.i18n import language, set_language, t
 from hrvatko.workers import AuthTestWorker, SignInWaitWorker
 from hrvatko.youtube_auth import (
@@ -36,10 +39,14 @@ from hrvatko.youtube_auth import (
 class SettingsDialog(QDialog):
     def __init__(self, config: dict, parent: QWidget | None = None, start_tab: int = 0):
         super().__init__(parent)
+        icon_path = app_icon_file()
+        if icon_path.is_file():
+            self.setWindowIcon(QIcon(str(icon_path)))
         self._config = dict(config)
         self._signin_worker: SignInWaitWorker | None = None
         self._test_worker: AuthTestWorker | None = None
         self._instructions_lang = language()
+        self._original_language = language()
         self.setMinimumSize(680, 560)
 
         layout = QVBoxLayout(self)
@@ -73,6 +80,24 @@ class SettingsDialog(QDialog):
         self.intro.setWordWrap(True)
         layout.addWidget(self.intro)
 
+        language_card = QFrame()
+        language_card.setObjectName("card")
+        language_layout = QVBoxLayout(language_card)
+        self.language_label = QLabel()
+        self.language_label.setObjectName("titleLabel")
+        self.language_combo = QComboBox()
+        self.language_combo.setObjectName("languageCombo")
+        self.language_combo.setMinimumHeight(34)
+        self.language_combo.addItem("English", "en")
+        self.language_combo.addItem("Hrvatski", "hr")
+        self.language_combo.blockSignals(True)
+        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(self._config.get("language", "en"))))
+        self.language_combo.blockSignals(False)
+        self.language_combo.currentIndexChanged.connect(self._preview_language)
+        language_layout.addWidget(self.language_label)
+        language_layout.addWidget(self.language_combo)
+        layout.addWidget(language_card)
+
         form = QFormLayout()
         self.ytdlp_edit = QLineEdit(self._config.get("ytdlp_path", ""))
         self.ffmpeg_edit = QLineEdit(self._config.get("ffmpeg_path", ""))
@@ -98,12 +123,6 @@ class SettingsDialog(QDialog):
         self.delay_label = QLabel()
         form.addRow(self.delay_label, self.delay)
 
-        self.language_combo = QComboBox()
-        self.language_combo.addItem("English", "en")
-        self.language_combo.addItem("Hrvatski", "hr")
-        self.language_combo.setCurrentIndex(max(0, self.language_combo.findData(self._config.get("language", "en"))))
-        self.language_label = QLabel()
-        form.addRow(self.language_label, self.language_combo)
         layout.addLayout(form)
         self.contact_label = QLabel()
         self.contact_email = QLabel(f'<a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>')
@@ -177,6 +196,7 @@ class SettingsDialog(QDialog):
         self.concurrency.setToolTip(t("concurrent_tip"))
         self.delay_label.setText(t("delay"))
         self.language_label.setText(t("language"))
+        self.language_combo.setToolTip(t("language"))
         self.contact_label.setText(t("contact"))
         self.yt_intro.setText(t("yt_intro"))
         self.sign_in_btn.setText(t("sign_in"))
@@ -332,7 +352,23 @@ class SettingsDialog(QDialog):
         data["youtube_browser"] = self._config.get("youtube_browser", "edge")
         return data
 
+    def _preview_language(self) -> None:
+        code = str(self.language_combo.currentData() or "en")
+        set_language(code)
+        self._instructions_lang = code
+        self.retranslate()
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "retranslate"):
+            parent.retranslate()
+
     def accept(self) -> None:  # noqa: N802
         set_language(str(self.language_combo.currentData() or "en"))
         save_config(self.values())
         super().accept()
+
+    def reject(self) -> None:  # noqa: N802
+        set_language(self._original_language)
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "retranslate"):
+            parent.retranslate()
+        super().reject()

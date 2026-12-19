@@ -12,7 +12,7 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 - Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
 - Remove a track with the row `×`, or on the desktop with Delete, right-click, or Remove Selected. Removing a download cancels that track and frees its slot
 - Check for Updates against the GitHub release, and download the Windows `.exe`
-- Donate / Support opens a Croatian HUB3A PDF417 barcode and copyable payment details
+- Donate / Support opens a Croatian HUB3A PDF417 barcode and copyable payment details. Click the barcode to enlarge it for mobile scanning
 - English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
 - Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC
@@ -98,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
 That runs:
 
 ```bat
-pyinstaller --noconfirm --clean --onefile --windowed --name "HrvatkoMP3Downloader" --collect-all PySide6 main.py
+pyinstaller --noconfirm --clean build_windows.spec
 ```
 
 The executable is written to `dist\HrvatkoMP3Downloader.exe`.

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
+
+from hrvatko.resources import barcode_file
 
 HUB30_PAYLOAD = (
     "HRVHUB30\n"
@@ -31,6 +32,4 @@ CONTACT_EMAIL = "zeljko.kistoth@gmail.com"
 
 
 def barcode_path() -> Path:
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        return Path(sys._MEIPASS) / "hrvatko" / "assets" / "hub3a.png"
-    return Path(__file__).resolve().parent / "assets" / "hub3a.png"
+    return barcode_file()

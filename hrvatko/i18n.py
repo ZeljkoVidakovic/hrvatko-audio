@@ -55,6 +55,8 @@ EN: dict[str, str] = {
     "status_unavailable": "Unavailable",
     "need_urls": "Paste one or more http(s) song or playlist URLs, one per line.",
     "reading_urls": "Reading URLs and expanding playlists…",
+    "checking_playlist": "Checking / adding playlist…",
+    "adding_tracks": "Adding {done} / {total} track(s)…",
     "added_tracks": "Added {count} track(s).",
     "queue_finished": "{name} finished.",
     "need_tracks": "Add songs to this tab first.",
@@ -138,7 +140,9 @@ EN: dict[str, str] = {
     "contact": "Contact",
     "copy_email": "Copy Email",
     "close": "Close",
-    "col_remove": "",
+    "col_remove": "Remove",
+    "donate_enlarge": "Click to enlarge",
+    "donate_enlarge_title": "HUB3A barcode",
     "instructions_en": "English",
     "instructions_hr": "Hrvatski",
     "instructions_html_en": """
@@ -206,6 +210,8 @@ HR: dict[str, str] = {
     "status_unavailable": "Nedostupno",
     "need_urls": "Zalijepite jedan ili više http(s) URL-ova pjesama ili playlisti, jedan po retku.",
     "reading_urls": "Čitanje URL-ova i širenje playlisti…",
+    "checking_playlist": "Provjera / dodavanje playliste…",
+    "adding_tracks": "Dodavanje pjesama: {done} / {total}…",
     "added_tracks": "Dodano pjesama: {count}.",
     "queue_finished": "{name} je završio.",
     "need_tracks": "Prvo dodajte pjesme na ovu karticu.",
@@ -289,7 +295,9 @@ HR: dict[str, str] = {
     "contact": "Kontakt",
     "copy_email": "Kopiraj e-poštu",
     "close": "Zatvori",
-    "col_remove": "",
+    "col_remove": "Ukloni",
+    "donate_enlarge": "Kliknite za povećanje",
+    "donate_enlarge_title": "HUB3A barkod",
     "instructions_en": "English",
     "instructions_hr": "Hrvatski",
     "instructions_html_en": EN["instructions_html_en"],
@@ -321,7 +329,12 @@ def language() -> str:
 
 def t(key: str, **kwargs: Any) -> str:
     table = TABLES.get(_LANG, EN)
-    text = table.get(key) or EN.get(key) or key
+    if key in table:
+        text = table[key]
+    elif key in EN:
+        text = EN[key]
+    else:
+        text = key
     if kwargs:
         return text.format(**kwargs)
     return text

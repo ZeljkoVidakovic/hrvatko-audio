@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Hrvatko MP3 Downloader">
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#101218"/>
+  <rect x="22" y="22" width="212" height="212" rx="42" fill="#181b24" stroke="#2c3344" stroke-width="4"/>
+  <ellipse cx="87" cy="164" rx="26" ry="19" fill="#f5f7fa"/>
+  <rect x="104" y="46" width="13" height="122" rx="4" fill="#f5f7fa"/>
+  <path d="M116 46c28 8 48 22 52 40-10 10-28 16-52 10V46z" fill="#f5f7fa"/>
+  <g fill="#38bdf8">
+    <rect x="128" y="112" width="6" height="20" rx="3"/>
+    <rect x="138" y="104" width="6" height="36" rx="3"/>
+    <rect x="148" y="94" width="6" height="56" rx="3"/>
+    <rect x="158" y="84" width="6" height="76" rx="3"/>
+    <rect x="168" y="94" width="6" height="56" rx="3"/>
+    <rect x="178" y="104" width="6" height="36" rx="3"/>
+    <rect x="188" y="112" width="6" height="20" rx="3"/>
+  </g>
+  <rect x="154" y="154" width="70" height="70" rx="8" fill="#101218"/>
+  <g>
+    <rect x="160" y="160" width="12" height="12" fill="#d7263d"/>
+    <rect x="172" y="160" width="12" height="12" fill="#ffffff"/>
+    <rect x="184" y="160" width="12" height="12" fill="#d7263d"/>
+    <rect x="196" y="160" width="12" height="12" fill="#ffffff"/>
+    <rect x="208" y="160" width="12" height="12" fill="#d7263d"/>
+    <rect x="160" y="172" width="12" height="12" fill="#ffffff"/>
+    <rect x="172" y="172" width="12" height="12" fill="#d7263d"/>
+    <rect x="184" y="172" width="12" height="12" fill="#ffffff"/>
+    <rect x="196" y="172" width="12" height="12" fill="#d7263d"/>
+    <rect x="208" y="172" width="12" height="12" fill="#ffffff"/>
+    <rect x="160" y="184" width="12" height="12" fill="#d7263d"/>
+    <rect x="172" y="184" width="12" height="12" fill="#ffffff"/>
+    <rect x="184" y="184" width="12" height="12" fill="#d7263d"/>
+    <rect x="196" y="184" width="12" height="12" fill="#ffffff"/>
+    <rect x="208" y="184" width="12" height="12" fill="#d7263d"/>
+    <rect x="160" y="196" width="12" height="12" fill="#ffffff"/>
+    <rect x="172" y="196" width="12" height="12" fill="#d7263d"/>
+    <rect x="184" y="196" width="12" height="12" fill="#ffffff"/>
+    <rect x="196" y="196" width="12" height="12" fill="#d7263d"/>
+    <rect x="208" y="196" width="12" height="12" fill="#ffffff"/>
+    <rect x="160" y="208" width="12" height="12" fill="#d7263d"/>
+    <rect x="172" y="208" width="12" height="12" fill="#ffffff"/>
+    <rect x="184" y="208" width="12" height="12" fill="#d7263d"/>
+    <rect x="196" y="208" width="12" height="12" fill="#ffffff"/>
+    <rect x="208" y="208" width="12" height="12" fill="#d7263d"/>
+  </g>
+</svg>
