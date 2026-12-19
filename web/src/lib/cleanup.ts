@@ -1,6 +1,11 @@
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+function normalizePath(p: string): string {
+  const resolved = resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 
 export const DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 export const DEFAULT_MAX_DISK_BYTES = 20 * 1024 * 1024 * 1024;
@@ -61,7 +66,7 @@ function walkFiles(root: string, activePaths: Set<string>, files: CleanupFile[],
       path,
       size: stats.size,
       mtimeMs: stats.mtimeMs,
-      active: part || activePaths.has(path),
+      active: part || activePaths.has(normalizePath(path)),
     });
   }
 }
@@ -88,7 +93,8 @@ export function collectDownloadUsage(root = webDownloadRoot(), activePaths: Iter
   totalBytes: number;
 } {
   const files: CleanupFile[] = [];
-  walkFiles(root, new Set(activePaths), files, []);
+  const normalizedActive = new Set(Array.from(activePaths, normalizePath));
+  walkFiles(root, normalizedActive, files, []);
   return { files, totalBytes: files.reduce((sum, file) => sum + file.size, 0) };
 }
 
