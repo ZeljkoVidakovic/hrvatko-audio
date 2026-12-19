@@ -50,7 +50,7 @@ npm install
 npm run dev
 ```
 
-Admin donation settings are edited at `/admin`. Copy `web/.env.example` to `web/.env.local` and set `HRVATKO_ADMIN_USER`, `HRVATKO_ADMIN_PASSWORD`, and `HRVATKO_ADMIN_SECRET`. Saved settings go to `web/data/site-config.json`, which is not committed. If those variables are unset, admin login stays disabled.
+Admin donation settings, the per-session download limit, live stats, and download history are edited at `/admin`. Copy `web/.env.example` to `web/.env.local` and set `HRVATKO_ADMIN_USER`, `HRVATKO_ADMIN_PASSWORD`, and `HRVATKO_ADMIN_SECRET`. Persistent runtime data is stored in `HRVATKO_DATA_DIR`, which defaults to `web/.data` and is not committed. If those variables are unset, admin login stays disabled.
 
 ## Run from source
 

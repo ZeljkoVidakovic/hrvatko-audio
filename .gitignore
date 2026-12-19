@@ -38,6 +38,8 @@ SHA256SUMS.txt
 *.temp
 *.tmp
 downloads/
+!web/src/app/api/admin/downloads/
+!web/src/app/api/admin/downloads/**
 downloaded.txt
 **/downloaded.txt
 
@@ -67,4 +69,6 @@ web/.env
 web/.env.local
 web/.env.*.local
 web/data/
+web/.data/
+.data/
 

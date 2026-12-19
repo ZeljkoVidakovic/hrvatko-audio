@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -56,6 +57,7 @@ class QueuePage(QWidget):
     clear_failed_requested = Signal(str)
     open_requested = Signal()
     remove_requested = Signal(str, object)
+    active_first_changed = Signal(bool)
 
     def __init__(self, queue_id: str, kind: str, name: str, parent=None) -> None:
         super().__init__(parent)
@@ -68,6 +70,7 @@ class QueuePage(QWidget):
         self.media_kind = "audio"
         self._sort_column: int | None = None
         self._sort_desc = False
+        self._active_first = False
         self._batch_queue: list[Track] = []
         self._batch_done = 0
         self._batch_total = 0
@@ -101,6 +104,8 @@ class QueuePage(QWidget):
             self.open_btn,
         ):
             controls.addWidget(btn)
+        self.active_first_check = QCheckBox()
+        controls.addWidget(self.active_first_check)
         controls.addStretch(1)
         self.summary_label = QLabel()
         controls.addWidget(self.summary_label)
@@ -141,6 +146,7 @@ class QueuePage(QWidget):
         self.clear_failed_btn.clicked.connect(lambda: self.clear_failed_requested.emit(self.queue_id))
         self.remove_btn.clicked.connect(self.remove_selected)
         self.open_btn.clicked.connect(self.open_requested.emit)
+        self.active_first_check.toggled.connect(self._on_active_first_toggled)
         self.table.customContextMenuRequested.connect(self._context_menu)
         QShortcut(QKeySequence.StandardKey.Delete, self.table, self.remove_selected)
         self.retranslate()
@@ -154,6 +160,8 @@ class QueuePage(QWidget):
         self.clear_failed_btn.setText(t("clear_failed"))
         self.remove_btn.setText(t("remove_selected"))
         self.open_btn.setText(t("open_output"))
+        self.active_first_check.setText(t("active_first"))
+        self.active_first_check.setToolTip(t("active_first_tip"))
         self.overall_bar.setFormat(t("overall"))
         self._refresh_headers()
         self.refresh_summary()
@@ -181,13 +189,58 @@ class QueuePage(QWidget):
         )
 
     def _visible_tracks(self) -> list[Track]:
-        return list(self.tracks)
+        return self._display_tracks()
+
+    def _column_sort_key(self, track: Track):
+        key = SORTABLE_COLUMNS.get(self._sort_column or -1)
+        if key == "title":
+            return track.display_title.lower()
+        if key == "progress":
+            return 100.0 if track.status == TrackStatus.DONE else float(track.progress)
+        if key == "status":
+            return STATUS_ORDER.get(track.status, 99)
+        return 0
+
+    def _sorted_group(self, tracks: list[Track]) -> list[Track]:
+        if self._sort_column is None:
+            return list(tracks)
+        return sorted(tracks, key=self._column_sort_key, reverse=self._sort_desc)
+
+    def _display_tracks(self) -> list[Track]:
+        if not self._active_first:
+            return self._sorted_group(self.tracks)
+        active = [track for track in self.tracks if track.status in ACTIVE_STATUSES]
+        rest = [track for track in self.tracks if track.status not in ACTIVE_STATUSES]
+        return [*self._sorted_group(active), *self._sorted_group(rest)]
+
+    def set_active_first(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        self._active_first = enabled
+        self.active_first_check.blockSignals(True)
+        self.active_first_check.setChecked(enabled)
+        self.active_first_check.blockSignals(False)
+        if self.tracks:
+            self.rebuild()
+
+    def _on_active_first_toggled(self, enabled: bool) -> None:
+        self._active_first = bool(enabled)
+        self.active_first_changed.emit(self._active_first)
+        self.rebuild()
+
+    def _refresh_order(self) -> None:
+        displayed = [self.uid_for_row(row) for row in range(self.table.rowCount())]
+        wanted = [track.uid for track in self._display_tracks()]
+        if displayed != wanted:
+            self.rebuild()
 
     def add_track(self, track: Track) -> None:
         apply_estimate(track, self.format_key)
         self.tracks.append(track)
-        self._append_row(track)
-        self.refresh_summary()
+        if self._active_first or self._sort_column is not None:
+            self.rebuild()
+        else:
+            self._append_row(track)
+            self.refresh_summary()
 
     def add_tracks(self, tracks: list[Track], on_progress=None, on_done=None) -> None:
         items = list(tracks)
@@ -205,6 +258,8 @@ class QueuePage(QWidget):
                 self.refresh_summary()
             finally:
                 self.table.setUpdatesEnabled(True)
+            if self._active_first or self._sort_column is not None:
+                self.rebuild()
             if on_progress:
                 on_progress(len(items), len(items))
             if on_done:
@@ -234,6 +289,8 @@ class QueuePage(QWidget):
             return
         self.table.setUpdatesEnabled(True)
         self.table.viewport().update()
+        if self._active_first or self._sort_column is not None:
+            self.rebuild()
         done = self._batch_on_done
         self._batch_on_done = None
         self._batch_on_progress = None
@@ -251,7 +308,7 @@ class QueuePage(QWidget):
         try:
             self.table.setRowCount(0)
             self.row_by_uid.clear()
-            for track in self.tracks:
+            for track in self._display_tracks():
                 self._append_row(track)
             self.refresh_summary()
         finally:
@@ -286,6 +343,8 @@ class QueuePage(QWidget):
             quality_item = self.table.item(row, 2)
             if quality_item:
                 quality_item.setText(quality)
+        if self._active_first or self._sort_column == 3:
+            self._refresh_order()
         self.refresh_summary()
 
     def apply_status(self, uid: str, status: str, error: str) -> None:
@@ -296,6 +355,11 @@ class QueuePage(QWidget):
         track.status = TrackStatus(status)
         track.error = error
         self._write_status(row, track)
+        if self._active_first or self._sort_column in {3, 5}:
+            self._refresh_order()
+            row = self.row_by_uid.get(uid)
+            if row is None:
+                return
         if track.status == TrackStatus.DONE:
             track.progress = 100
             bar = self.table.cellWidget(row, 3)
@@ -427,16 +491,6 @@ class QueuePage(QWidget):
         else:
             self._sort_column = column
             self._sort_desc = False
-        key = SORTABLE_COLUMNS[column]
-        if key == "title":
-            self.tracks.sort(key=lambda track: track.display_title.lower(), reverse=self._sort_desc)
-        elif key == "progress":
-            self.tracks.sort(
-                key=lambda track: 100.0 if track.status == TrackStatus.DONE else float(track.progress),
-                reverse=self._sort_desc,
-            )
-        else:
-            self.tracks.sort(key=lambda track: STATUS_ORDER.get(track.status, 99), reverse=self._sort_desc)
         self._refresh_headers()
         self.rebuild()
 

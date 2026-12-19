@@ -30,6 +30,7 @@ DEFAULTS: dict[str, Any] = {
     "ffmpeg_path": "",
     "window_width": 1180,
     "window_height": 780,
+    "active_downloads_first": False,
 }
 
 
@@ -84,6 +85,7 @@ def load_config() -> dict[str, Any]:
         data["language"] = "en"
     data["cookies_file"] = str(data.get("cookies_file") or "")
     data["use_archive"] = bool(data.get("use_archive", True))
+    data["active_downloads_first"] = bool(data.get("active_downloads_first", False))
     if data["cookies_mode"] == "none" and data["cookies_browser"] in {"chrome", "edge", "firefox"}:
         data["cookies_mode"] = "system"
     return data

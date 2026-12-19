@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { extname, join } from "node:path";
 import bwipjs from "bwip-js/node";
+import { dataDir as runtimeDataDir, siteConfigDir, siteConfigPath } from "./data-dir";
 import { DONATION, EXE_URL } from "./hub30";
 
 export type SiteConfig = {
@@ -38,11 +39,14 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
 const ALLOWED_BARCODE = new Set([".png", ".jpg", ".jpeg", ".svg"]);
 
 export function configPath(): string {
-  return process.env.HRVATKO_SITE_CONFIG?.trim() || join(process.cwd(), "data", "site-config.json");
+  return siteConfigPath();
 }
 
 export function dataDir(): string {
-  return dirname(configPath());
+  if (process.env.HRVATKO_SITE_CONFIG?.trim() && !process.env.HRVATKO_DATA_DIR?.trim()) {
+    return siteConfigDir();
+  }
+  return runtimeDataDir();
 }
 
 export function amountToHub(amount: string): string {

@@ -238,6 +238,8 @@ def download_command(
         "3",
         "--fragment-retries",
         "3",
+        "--socket-timeout",
+        "30",
         *js_runtime_args(),
         "-f",
         format_selector,
@@ -420,7 +422,7 @@ def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path |
 
 def run_expand(command: list[str], timeout: int = 180) -> subprocess.CompletedProcess[str]:
     kwargs: dict[str, Any] = text_kwargs()
-    kwargs.update({"capture_output": True, "timeout": timeout})
+    kwargs.update({"capture_output": True, "timeout": timeout, "stdin": subprocess.DEVNULL})
     return subprocess.run(command, **kwargs)
 
 

@@ -168,7 +168,11 @@ class MainWindow(QMainWindow):
         titles.addWidget(self.title_label)
         titles.addWidget(self.subtitle)
         header.addLayout(titles, 1)
-        links = QVBoxLayout()
+        self.header_links = QFrame()
+        self.header_links.setObjectName("headerLinks")
+        links = QVBoxLayout(self.header_links)
+        links.setContentsMargins(12, 8, 12, 8)
+        links.setSpacing(4)
         self.site_link = QLabel()
         self.site_link.setOpenExternalLinks(True)
         self.site_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -177,7 +181,7 @@ class MainWindow(QMainWindow):
         self.browser_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         links.addWidget(self.site_link, 0, Qt.AlignmentFlag.AlignRight)
         links.addWidget(self.browser_link, 0, Qt.AlignmentFlag.AlignRight)
-        header.addLayout(links)
+        header.addWidget(self.header_links, 0, Qt.AlignmentFlag.AlignTop)
         self.youtube_btn = QPushButton()
         self.settings_btn = QPushButton()
         header.addWidget(self.youtube_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -413,6 +417,9 @@ class MainWindow(QMainWindow):
             max(0, self.mode_quality_combos["anywhere"].findData(quality))
         )
         self.archive_check.setChecked(bool(self.config.get("use_archive", True)))
+        active_first = bool(self.config.get("active_downloads_first", False))
+        for page in self.pages.values():
+            page.set_active_first(active_first)
         mode = str(self.config.get("mode", "music"))
         if mode in MODES:
             self.mode_tabs.setCurrentIndex(MODES.index(mode))
@@ -458,6 +465,8 @@ class MainWindow(QMainWindow):
 
     def _add_page(self, queue_id: str, kind: str, name: str, mode: str = "music") -> QueuePage:
         page = QueuePage(queue_id, kind, name, self)
+        page.set_active_first(bool(self.config.get("active_downloads_first", False)))
+        page.active_first_changed.connect(self._on_active_first_changed)
         page.mode = mode
         page.media_kind = "audio" if mode == "music" else "video"
         combo = self.mode_quality_combos.get(mode)
@@ -1063,6 +1072,12 @@ class MainWindow(QMainWindow):
         self.config["video_quality"] = self.mode_quality_combos["video"].currentData()
         self.config["mode"] = self.current_mode()
         self.config["use_archive"] = self.archive_check.isChecked()
+        save_config(self.config)
+
+    def _on_active_first_changed(self, enabled: bool) -> None:
+        self.config["active_downloads_first"] = bool(enabled)
+        for page in self.pages.values():
+            page.set_active_first(bool(enabled))
         save_config(self.config)
 
     def showEvent(self, event) -> None:  # noqa: N802

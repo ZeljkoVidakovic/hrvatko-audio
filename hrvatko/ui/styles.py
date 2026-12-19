@@ -42,6 +42,14 @@ QFrame#card {{
     border: 1px solid {BORDER};
     border-radius: 10px;
 }}
+QFrame#headerLinks {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+}}
+QFrame#headerLinks QLabel {{
+    background: transparent;
+}}
 QFrame#banner {{
     background: #3a1d24;
     border: 1px solid #7a3040;

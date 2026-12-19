@@ -160,7 +160,7 @@ def test_sign_in(ytdlp_cmd: list[str], config: dict, timeout: int = 45) -> tuple
         TEST_VIDEO_URL,
     ]
     kwargs = text_kwargs()
-    kwargs.update({"capture_output": True, "timeout": timeout})
+    kwargs.update({"capture_output": True, "timeout": timeout, "stdin": subprocess.DEVNULL})
     try:
         result = subprocess.run(command, **kwargs)
     except subprocess.TimeoutExpired:
