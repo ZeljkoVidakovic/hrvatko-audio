@@ -31,6 +31,7 @@ DEFAULTS: dict[str, Any] = {
     "window_width": 1180,
     "window_height": 780,
     "active_downloads_first": False,
+    "total_downloads": 0,
 }
 
 
@@ -86,6 +87,10 @@ def load_config() -> dict[str, Any]:
     data["cookies_file"] = str(data.get("cookies_file") or "")
     data["use_archive"] = bool(data.get("use_archive", True))
     data["active_downloads_first"] = bool(data.get("active_downloads_first", False))
+    try:
+        data["total_downloads"] = max(0, int(data.get("total_downloads") or 0))
+    except (TypeError, ValueError):
+        data["total_downloads"] = 0
     if data["cookies_mode"] == "none" and data["cookies_browser"] in {"chrome", "edge", "firefox"}:
         data["cookies_mode"] = "system"
     return data
@@ -96,6 +101,26 @@ def save_config(data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {key: data.get(key, DEFAULTS[key]) for key in DEFAULTS}
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def increment_total_downloads(data: dict[str, Any] | None = None) -> int:
+    config = data if data is not None else load_config()
+    try:
+        count = max(0, int(config.get("total_downloads") or 0)) + 1
+    except (TypeError, ValueError):
+        count = 1
+    config["total_downloads"] = count
+    save_config(config)
+    return count
+
+
+def should_show_donate_toast(count: int, on_open: bool = False) -> bool:
+    total = max(0, int(count or 0))
+    if total <= 0:
+        return False
+    if on_open:
+        return True
+    return total % 25 == 0
 
 
 def _clamp_float(value: Any, low: float, high: float, fallback: float) -> float:

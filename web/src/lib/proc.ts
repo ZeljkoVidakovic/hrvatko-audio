@@ -8,12 +8,16 @@ export function stallTimeoutMs(): number {
   return DEFAULT_STALL_TIMEOUT_MS;
 }
 
+export function utf8ChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
+}
+
 export function downloadSpawnOptions() {
   return {
     windowsHide: true,
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+    env: utf8ChildEnv(),
   };
 }
 

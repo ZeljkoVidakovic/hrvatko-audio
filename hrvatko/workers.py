@@ -15,7 +15,7 @@ from hrvatko.discover import DiscoveredVideo, discover_url
 from hrvatko.errors import classify_error, short_status, should_retry
 from hrvatko.i18n import t
 from hrvatko.models import Track, TrackStatus
-from hrvatko.procutil import download_popen_kwargs, kill_process_tree, stall_timeout_seconds, text_kwargs
+from hrvatko.procutil import download_popen_kwargs, kill_process_tree, stall_timeout_seconds, text_kwargs, utf8_env
 from hrvatko.youtube_auth import (
     chrome_cookie_problem,
     export_sign_in_cookies,
@@ -30,6 +30,7 @@ from hrvatko.ytdlp import (
     download_command,
     expand_command,
     find_output_file,
+    list_media_files,
     looks_like_thumbnail_failure,
     parse_progress_line,
     run_expand,
@@ -38,7 +39,10 @@ from hrvatko.ytdlp import (
 
 
 def _popen_kwargs() -> dict:
-    return download_popen_kwargs()
+    kwargs = download_popen_kwargs()
+    env = utf8_env()
+    kwargs["env"] = env
+    return kwargs
 
 
 class SlotPool:
@@ -200,6 +204,8 @@ class DownloadWorker(QThread):
         last_error = "Download failed."
         hinted_path = ""
         collected: list[str] = []
+        self._existing_files = list_media_files(self.options.output_dir)
+        self._started_at = time.time()
 
         for attempt in range(len(FALLBACK_ATTEMPTS)):
             if self._stop:
@@ -248,7 +254,13 @@ class DownloadWorker(QThread):
                     self.finished_track.emit(uid, True, "Saved without thumbnail")
                     return
 
-            existing = find_output_file(self.options.output_dir, self.track, hinted_path)
+            existing = find_output_file(
+                self.options.output_dir,
+                self.track,
+                hinted_path,
+                existing=getattr(self, "_existing_files", None),
+                started_at=getattr(self, "_started_at", None),
+            )
             if existing and looks_like_thumbnail_failure("\n".join(collected)):
                 self._record_output(str(existing))
                 self.status.emit(uid, TrackStatus.DONE.value, "Saved without thumbnail")
@@ -364,14 +376,26 @@ class DownloadWorker(QThread):
         if rc == 0:
             return True, "", hinted_path, collected, False
 
-        existing = find_output_file(self.options.output_dir, self.track, hinted_path)
+        existing = find_output_file(
+            self.options.output_dir,
+            self.track,
+            hinted_path,
+            existing=getattr(self, "_existing_files", None),
+            started_at=getattr(self, "_started_at", None),
+        )
         output = "\n".join(collected)
         if existing and looks_like_thumbnail_failure(output):
             return True, "", str(existing), collected, False
         return False, _last_error(output) or f"yt-dlp exited with code {rc}", hinted_path, collected, False
 
     def _record_output(self, hinted_path: str) -> None:
-        found = find_output_file(self.options.output_dir, self.track, hinted_path)
+        found = find_output_file(
+            self.options.output_dir,
+            self.track,
+            hinted_path,
+            existing=getattr(self, "_existing_files", None),
+            started_at=getattr(self, "_started_at", None),
+        )
         if found:
             apply_actual_size(self.track, found)
 

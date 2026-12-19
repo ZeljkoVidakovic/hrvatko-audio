@@ -238,7 +238,7 @@ export function AdminPanel() {
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <label className="flex flex-col gap-1 text-sm">
                 <span>{t(lang, "admin_limit")}</span>
-                <Input value={limit} onChange={(event) => setLimit(event.target.value)} inputMode="numeric" />
+                <Input value={limit} onChange={(event) => setLimit(event.target.value)} inputMode="numeric" min={0} max={200} />
               </label>
               <Button
                 type="button"

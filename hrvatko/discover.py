@@ -13,6 +13,7 @@ from urllib.error import URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
+from hrvatko.procutil import utf8_env
 from hrvatko.ytdlp import cookie_args, js_runtime_args, run_expand
 from hrvatko.binaries import ytdlp_command
 
@@ -21,7 +22,7 @@ MEDIA_RE = re.compile(
     r"""(?P<url>https?://[^\s"'<>\\]+?\.(?:mp4|webm|m3u8|mov|mkv|m4v|mpd)(?:\?[^\s"'<>\\]*)?)""",
     re.I,
 )
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.2"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.3"
 MAX_HTML_BYTES = 2_000_000
 
 
@@ -274,6 +275,7 @@ def discover_url(
     if ytdlp:
         for extractor_args in (None, "youtube:player_client=default,web,android"):
             command = info_command(ytdlp, url, cookies_browser, cookies_file, extractor_args)
+            utf8_env()
             try:
                 result = run_expand(command, timeout=timeout)
             except Exception as exc:  # noqa: BLE001

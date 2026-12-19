@@ -179,6 +179,8 @@ export function Downloader() {
   const [downloadAllOpen, setDownloadAllOpen] = useState(false);
   const [copied, setCopied] = useState("");
   const [site, setSite] = useState<SiteDonation | null>(null);
+  const [donateToast, setDonateToast] = useState<{ count: number } | null>(null);
+  const countedDone = useRef<Set<string>>(new Set());
   const logRef = useRef<HTMLPreElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -196,6 +198,18 @@ export function Downloader() {
         setInstrLang(saved);
       }
       if (window.localStorage.getItem("hrvatko-active-first") === "1") setActiveFirst(true);
+      const storedCount = Number(window.localStorage.getItem("hrvatko_total_downloads") || "0");
+      try {
+        const storedIds = JSON.parse(window.localStorage.getItem("hrvatko_counted_download_ids") || "[]") as unknown;
+        if (Array.isArray(storedIds)) {
+          countedDone.current = new Set(storedIds.filter((id): id is string => typeof id === "string"));
+        }
+      } catch {
+        countedDone.current = new Set();
+      }
+      if (Number.isFinite(storedCount) && storedCount > 0) {
+        setDonateToast({ count: storedCount });
+      }
       refresh().catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load the queue."));
       fetch(withBase("/api/site-config"), { credentials: "same-origin" })
         .then((response) => response.json())
@@ -266,6 +280,33 @@ export function Downloader() {
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [logText, logOpen]);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    let added = 0;
+    for (const tab of snapshot.tabs) {
+      for (const track of tab.tracks) {
+        if (track.status !== "Done" || countedDone.current.has(track.id)) continue;
+        countedDone.current.add(track.id);
+        added += 1;
+      }
+    }
+    if (!added) return;
+    const previous = Number(window.localStorage.getItem("hrvatko_total_downloads") || "0") || 0;
+    const next = previous + added;
+    window.localStorage.setItem("hrvatko_total_downloads", String(next));
+    window.localStorage.setItem("hrvatko_counted_download_ids", JSON.stringify([...countedDone.current].slice(-2000)));
+    if (next > 0 && next % 25 === 0) {
+      const timer = window.setTimeout(() => setDonateToast({ count: next }), 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [snapshot]);
+
+  useEffect(() => {
+    if (!donateToast) return;
+    const timer = window.setTimeout(() => setDonateToast(null), 12000);
+    return () => window.clearTimeout(timer);
+  }, [donateToast]);
 
   useEffect(() => {
     if (!donateOpen && !picker) return;
@@ -346,7 +387,7 @@ export function Downloader() {
   }
 
   return (
-    <div className="relative mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-6 md:px-6">
+    <div className={`relative mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-6 md:px-6 ${donateToast ? "pb-40" : ""}`}>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-3">
           <img src={withBase("/icon.png")} alt="" className="h-12 w-12 rounded-xl" />
@@ -644,7 +685,7 @@ export function Downloader() {
             </div>
           ) : null}
           <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/10">
-            <table className="w-full min-w-[760px] text-left text-sm">
+            <table className="w-full min-w-0 text-left text-sm md:min-w-[760px]">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2"></th>
@@ -654,8 +695,8 @@ export function Downloader() {
                       {t(lang, "col_title")}{sortMark("title")}
                     </button>
                   </th>
-                  <th className="px-3 py-2">{t(lang, "col_quality")}</th>
-                  <th className="px-3 py-2">
+                  <th className="hidden px-3 py-2 md:table-cell">{t(lang, "col_quality")}</th>
+                  <th className="hidden px-3 py-2 sm:table-cell">
                     <button type="button" className="font-medium" onClick={() => toggleSort("progress")}>
                       {t(lang, "col_progress")}{sortMark("progress")}
                     </button>
@@ -665,15 +706,16 @@ export function Downloader() {
                       {t(lang, "col_status")}{sortMark("status")}
                     </button>
                   </th>
-                  <th className="px-3 py-2">{t(lang, "col_error")}</th>
+                  <th className="hidden px-3 py-2 lg:table-cell">{t(lang, "col_error")}</th>
+                  <th className="hidden px-3 py-2 sm:table-cell">{t(lang, "download_btn")}</th>
                   <th className="px-3 py-2">{t(lang, "col_remove")}</th>
                 </tr>
               </thead>
               <tbody>
                 {!snapshot ? (
-                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, "loading")}</td></tr>
+                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={9}>{t(lang, "loading")}</td></tr>
                 ) : active.tracks.length === 0 ? (
-                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, mode === "video" ? "empty_video" : mode === "anywhere" ? "empty_anywhere" : "empty")}</td></tr>
+                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={9}>{t(lang, mode === "video" ? "empty_video" : mode === "anywhere" ? "empty_anywhere" : "empty")}</td></tr>
                 ) : (
                   visibleTracks.map((track, index) => (
                     <tr key={track.id} className="border-t border-border/60">
@@ -690,14 +732,33 @@ export function Downloader() {
                       <td className="px-3 py-2">{index + 1}</td>
                       <td className="px-3 py-2">
                         <div className="font-medium">{track.title}</div>
-                        {track.downloadUrl ? <a className="text-xs text-sky-400 underline" href={track.downloadUrl}>{t(lang, "download_file")}</a> : null}
+                        {track.downloadUrl ? (
+                          <a
+                            className="mt-2 inline-flex h-8 items-center rounded-md bg-sky-600 px-3 text-xs font-semibold text-white sm:hidden"
+                            href={track.downloadUrl}
+                          >
+                            {t(lang, "download_btn")}
+                          </a>
+                        ) : null}
                       </td>
-                      <td className="px-3 py-2">{track.quality}</td>
-                      <td className="px-3 py-2"><Progress value={track.progress} /></td>
+                      <td className="hidden px-3 py-2 md:table-cell">{track.quality}</td>
+                      <td className="hidden px-3 py-2 sm:table-cell"><Progress value={track.progress} /></td>
                       <td className={`px-3 py-2 ${STATUS_CLASS[track.failLabel || track.status] ?? ""}`}>
                         <Badge variant="outline">{t(lang, STATUS_KEY[track.failLabel || track.status] || "") || track.failLabel || track.status}</Badge>
                       </td>
-                      <td className="max-w-56 truncate px-3 py-2 text-xs text-muted-foreground" title={track.error}>{track.error}</td>
+                      <td className="hidden max-w-56 truncate px-3 py-2 text-xs text-muted-foreground lg:table-cell" title={track.error}>{track.error}</td>
+                      <td className="hidden px-3 py-2 sm:table-cell">
+                        {track.downloadUrl ? (
+                          <a
+                            className="inline-flex h-8 items-center rounded-md bg-sky-600 px-3 text-xs font-semibold text-white"
+                            href={track.downloadUrl}
+                          >
+                            {t(lang, "download_btn")}
+                          </a>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
                         <button
                           type="button"
@@ -1049,6 +1110,35 @@ export function Downloader() {
                 {t(lang, "confirm")}
               </Button>
             </div>
+          </div>
+        </div>
+      ) : null}
+
+      {donateToast ? (
+        <div className="pointer-events-none fixed bottom-4 right-4 z-40 w-[min(22rem,calc(100vw-2rem))]">
+          <div className="pointer-events-auto rounded-xl bg-zinc-950 p-3 text-sm text-zinc-100 shadow-lg ring-1 ring-zinc-700">
+            <div className="flex items-start gap-2">
+              <p className="flex-1">{t(lang, "donate_toast", { count: donateToast.count })}</p>
+              <button
+                type="button"
+                aria-label={t(lang, "donate_toast_dismiss")}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-lg text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                onClick={() => setDonateToast(null)}
+              >
+                ×
+              </button>
+            </div>
+            <Button
+              className="mt-3"
+              size="sm"
+              onClick={() => {
+                setDonateToast(null);
+                setCopied("");
+                setDonateOpen(true);
+              }}
+            >
+              {t(lang, "donate_toast_donate")}
+            </Button>
           </div>
         </div>
       ) : null}

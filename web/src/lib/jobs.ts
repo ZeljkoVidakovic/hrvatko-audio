@@ -7,9 +7,11 @@ import { checkBinaries } from "@/lib/binaries";
 import { runCleanup, startCleanupLoop } from "@/lib/cleanup";
 import { discoverUrl, isPublicHttpUrl, type DiscoveredVideo } from "@/lib/discover";
 import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
-import { downloadSpawnOptions, killProcessTree, stallTimeoutMs } from "@/lib/proc";
+import { attachDownloadedFile, snapshotMedia, type MediaSnapshot } from "@/lib/attach-file";
+import { downloadSpawnOptions, utf8ChildEnv, killProcessTree, stallTimeoutMs } from "@/lib/proc";
 import {
   canStartDownload,
+  effectiveDownloadLimit,
   publicLimitState,
   recordCompletedDownload,
 } from "@/lib/runtime-store";
@@ -70,8 +72,19 @@ type SessionState = {
 };
 
 const MAX_URLS = 20;
-const MAX_TRACKS = 200;
 const MAX_LOGS = 500;
+
+function queueLimit(): number {
+  return effectiveDownloadLimit();
+}
+
+function assertQueueRoom(session: SessionState) {
+  const limit = queueLimit();
+  if (allTracks(session).length >= limit) {
+    throw new Error(`The queue can hold at most ${limit} tracks.`);
+  }
+}
+
 function emptyTrack(partial: Partial<Track> & Pick<Track, "id" | "title" | "url">): Track {
   return {
     playlistTitle: "",
@@ -360,9 +373,7 @@ export async function addUrls(sid: string, urls: string[], mode: DownloadMode = 
         ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist", mode)
         : singlesFor(session, mode);
     for (const track of tracks) {
-      if (allTracks(session).length >= MAX_TRACKS) {
-        throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
-      }
+      assertQueueRoom(session);
       const safeUrl = track.url.startsWith("http://") || track.url.startsWith("https://") ? track.url : url;
       const queued = {
         ...track,
@@ -443,9 +454,7 @@ export function addDiscovered(
       ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist", "anywhere")
       : singlesFor(session, "anywhere");
   for (const track of tracks) {
-    if (allTracks(session).length >= MAX_TRACKS) {
-      throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
-    }
+    assertQueueRoom(session);
     tab.tracks.push({ ...track, tabId: tab.id });
     added += 1;
   }
@@ -830,7 +839,10 @@ function runDownload(
   });
   log(session, `$ ${ytdlp} ${args.join(" ")}`);
   return new Promise((resolvePromise) => {
-    const child = spawn(ytdlp, args, downloadSpawnOptions());
+    const spawnOptions = downloadSpawnOptions();
+    spawnOptions.env = utf8ChildEnv(spawnOptions.env);
+    const mediaSnapshot = snapshotMedia(session.outputDir);
+    const child = spawn(ytdlp, args, spawnOptions);
     session.active.set(track.id, child);
     let pending = "";
     let collected = "";
@@ -902,7 +914,7 @@ function runDownload(
         return;
       }
       if (code === 0) {
-        attachFile(session, track, finishedPath);
+        attachFile(session, track, finishedPath, mediaSnapshot);
         finish({ ok: true, stopped: false, error: "", note: "", output: collected });
         return;
       }
@@ -925,10 +937,10 @@ function noteCompletedDownload(session: SessionState, tab: TabState, track: Trac
       timestamp: new Date().toISOString(),
       title: track.title,
       url: track.url,
-      filename: track.fileName || "",
+      filename: track.fileName || (track.filePath ? track.filePath.split(/[/\\]/).pop() || "" : ""),
       mode: tab.mode,
       format: track.mediaKind === "video" ? track.videoQuality || session.videoQuality : session.format,
-      sizeBytes: track.fileSizeExact ? track.fileSize : 0,
+      sizeBytes: track.fileSizeExact ? track.fileSize : track.fileSize > 0 && track.filePath ? track.fileSize : 0,
       sessionId: session.sid,
       status: "Done",
     });
@@ -937,24 +949,26 @@ function noteCompletedDownload(session: SessionState, tab: TabState, track: Trac
   }
 }
 
-function attachFile(session: SessionState, track: Track, hinted: string) {
+export function attachFile(session: { outputDir: string; tabs: Array<{ tracks: Track[] }>; format: string }, track: Track, hinted: string, snapshot?: MediaSnapshot) {
   const ext = track.mediaKind === "video" ? "mp4" : session.format === "original" ? "m4a" : session.format;
-  const candidates = [hinted, hinted.replace(/\.[^.]+$/, `.${ext}`)];
-  for (const candidate of candidates) {
-    if (candidate && existsSync(candidate)) {
-      const resolved = resolve(candidate);
-      track.filePath = resolved;
-      track.fileName = basename(resolved);
-      try {
-        track.fileSize = statSync(resolved).size;
-        track.fileSizeExact = true;
-      } catch {
-        track.fileSizeExact = false;
-      }
-      maybeCleanup();
-      return;
-    }
+  const assigned = session.tabs.flatMap((tab) => tab.tracks).filter((item) => item.id !== track.id && item.filePath).map((item) => item.filePath);
+  const attached = attachDownloadedFile({
+    outputDir: session.outputDir,
+    hinted,
+    expectedExt: ext,
+    assigned,
+    snapshot,
+  });
+  if (!attached) return;
+  track.filePath = attached.filePath;
+  track.fileName = attached.fileName;
+  if (attached.sizeBytes > 0) {
+    track.fileSize = attached.sizeBytes;
+    track.fileSizeExact = true;
+  } else {
+    track.fileSizeExact = false;
   }
+  maybeCleanup();
 }
 
 export async function updateYtdlp(sid: string): Promise<string> {

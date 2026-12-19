@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from hrvatko import __app_name__, __version__
 from hrvatko.binaries import check_binaries
-from hrvatko.config import load_config, save_config
+from hrvatko.config import increment_total_downloads, load_config, save_config, should_show_donate_toast
 from hrvatko.discover import DiscoveredVideo, discovery_action
 from hrvatko.errors import classify_error, short_status
 from hrvatko.i18n import set_language, t
@@ -47,7 +47,10 @@ from hrvatko.resources import app_icon_file, app_logo_file
 from hrvatko.sizes import apply_actual_size, apply_estimate, parse_duration_seconds
 from hrvatko.winicon import apply_native_window_icon
 from hrvatko.ui.donate_dialog import DonateDialog
+from hrvatko.ui.donate_toast import DonateToast
 from hrvatko.ui.loading_overlay import LoadingOverlay
+from hrvatko.ui.update_overlay import UpdateOverlay
+from hrvatko.update_gate import should_show_update_overlay
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.tab_bar import StatusTabBar
@@ -139,6 +142,7 @@ class MainWindow(QMainWindow):
         self._startup_release_timer.setSingleShot(True)
         self._startup_release_timer.timeout.connect(self._startup_release_check)
         self._startup_release_timer.start(1200)
+        QTimer.singleShot(400, self._show_startup_donate_toast)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -267,6 +271,12 @@ class MainWindow(QMainWindow):
         self.log_view.setVisible(False)
         self.overlay = LoadingOverlay(self)
         self.overlay.hide()
+        self.update_overlay = UpdateOverlay(self)
+        self.update_overlay.hide()
+        self.update_overlay.update_requested.connect(self._open_desktop_download)
+        self.donate_toast = DonateToast(self)
+        self.donate_toast.donate_clicked.connect(self._open_donate)
+        self.donate_toast.hide()
 
         QShortcut(QKeySequence("Ctrl+Return"), self, self._add_to_queue)
         QShortcut(QKeySequence("Ctrl+O"), self, self._browse_folder)
@@ -382,6 +392,10 @@ class MainWindow(QMainWindow):
         self.youtube_btn.setToolTip(t("youtube_badge_tip"))
         if hasattr(self, "overlay"):
             self.overlay.retranslate()
+        if hasattr(self, "update_overlay"):
+            self.update_overlay.retranslate()
+        if hasattr(self, "donate_toast"):
+            self.donate_toast.retranslate()
         for page in self.pages.values():
             page.retranslate()
         self._refresh_tab_titles()
@@ -711,6 +725,15 @@ class MainWindow(QMainWindow):
             if track and ok:
                 apply_actual_size(track)
             page.apply_note(uid, ok, note)
+        if ok:
+            count = increment_total_downloads(self.config)
+            if should_show_donate_toast(count, on_open=False):
+                self.donate_toast.show_count(count)
+
+    def _show_startup_donate_toast(self) -> None:
+        count = int(self.config.get("total_downloads") or 0)
+        if should_show_donate_toast(count, on_open=True):
+            self.donate_toast.show_count(count)
 
     def _on_queue_idle(self, queue_id: str) -> None:
         page = self.pages.get(queue_id)
@@ -1004,6 +1027,8 @@ class MainWindow(QMainWindow):
         self.update_notice.setText(text)
         if not self._release_manual:
             self._append_log(text)
+            if should_show_update_overlay(data) and not ui_is_headless() and self.isVisible():
+                self.update_overlay.show_update(latest)
             return
         box = QMessageBox(self)
         box.setWindowTitle(t("check_updates"))
@@ -1088,6 +1113,10 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "overlay"):
             self.overlay.setGeometry(self.rect())
+        if hasattr(self, "update_overlay"):
+            self.update_overlay.setGeometry(self.rect())
+        if hasattr(self, "donate_toast"):
+            self.donate_toast.resize_with_parent()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._startup_binary_timer.stop()
