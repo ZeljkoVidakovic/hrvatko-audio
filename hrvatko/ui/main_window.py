@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -48,6 +50,19 @@ from hrvatko.workers import DownloadManager, ExpandWorker, ReleaseCheckWorker, S
 from hrvatko.youtube_auth import cookie_spec, signed_in
 from hrvatko.ytdlp import DownloadOptions, parse_urls
 
+_HEADLESS_PLATFORMS = {"offscreen", "minimal", "minimalegl"}
+
+
+def ui_is_headless() -> bool:
+    """True for offscreen/minimal Qt platforms used by CI and pytest."""
+    env_platform = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+    if env_platform in _HEADLESS_PLATFORMS:
+        return True
+    app = QApplication.instance()
+    if app is not None and str(app.platformName()).strip().lower() in _HEADLESS_PLATFORMS:
+        return True
+    return False
+
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
@@ -79,8 +94,14 @@ class MainWindow(QMainWindow):
         self._apply_config_to_controls()
         self._refresh_binary_banner()
         self._refresh_youtube_badge()
-        QTimer.singleShot(200, self._startup_binary_check)
-        QTimer.singleShot(1200, lambda: self._check_release(manual=False))
+        self._startup_binary_timer = QTimer(self)
+        self._startup_binary_timer.setSingleShot(True)
+        self._startup_binary_timer.timeout.connect(self._startup_binary_check)
+        self._startup_binary_timer.start(200)
+        self._startup_release_timer = QTimer(self)
+        self._startup_release_timer.setSingleShot(True)
+        self._startup_release_timer.timeout.connect(self._startup_release_check)
+        self._startup_release_timer.start(1200)
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -268,7 +289,16 @@ class MainWindow(QMainWindow):
             version = self.binaries.ffmpeg_version or "found"
             self._append_log(f"ffmpeg: {self.binaries.ffmpeg} ({version})")
         if not self.binaries.ok:
-            QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
+            message = self.binaries.missing_message()
+            if ui_is_headless() or not self.isVisible():
+                self._append_log(message)
+            else:
+                QMessageBox.warning(self, __app_name__, message)
+
+    def _startup_release_check(self) -> None:
+        if ui_is_headless() or not self.isVisible():
+            return
+        self._check_release(manual=False)
 
     def _refresh_binary_banner(self) -> None:
         if self.binaries.ok:
@@ -712,6 +742,8 @@ class MainWindow(QMainWindow):
         save_config(self.config)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._startup_binary_timer.stop()
+        self._startup_release_timer.stop()
         self.config["window_width"] = self.width()
         self.config["window_height"] = self.height()
         self._persist_from_controls()
@@ -721,4 +753,8 @@ class MainWindow(QMainWindow):
         if self.expand_worker and self.expand_worker.isRunning():
             self.expand_worker.stop()
             self.expand_worker.wait(2000)
+        if self.release_worker and self.release_worker.isRunning():
+            self.release_worker.wait(2500)
+        if self.update_worker and self.update_worker.isRunning():
+            self.update_worker.wait(2500)
         super().closeEvent(event)
