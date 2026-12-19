@@ -3,7 +3,7 @@
 
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 ROOT = Path(SPECPATH).resolve()
 ICON_PATH = (ROOT / "hrvatko" / "assets" / "app.ico").resolve()
@@ -12,6 +12,8 @@ if not ICON_PATH.is_file():
 
 datas, binaries, hiddenimports = collect_all("PySide6")
 datas.append(("hrvatko/assets", "hrvatko/assets"))
+datas.extend(collect_data_files("certifi"))
+hiddenimports.extend(["certifi", "truststore", "hrvatko.net"])
 
 a = Analysis(
     ["main.py"],

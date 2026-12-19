@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 
 from hrvatko import __version__
+from hrvatko.net import build_ssl_context
 
 RELEASE_API = "https://api.github.com/repos/ZeljkoVidakovic/hrvatko-audio/releases/latest"
 EXE_URL = "https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/latest/download/HrvatkoMP3Downloader.exe"
@@ -39,7 +40,7 @@ def check_for_updates(timeout: float = 8.0) -> dict[str, str | bool]:
         headers={"Accept": "application/vnd.github+json", "User-Agent": "HrvatkoMP3Downloader"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=build_ssl_context()) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return {"ok": False, "status": "error", "message": f"GitHub returned HTTP {exc.code}."}

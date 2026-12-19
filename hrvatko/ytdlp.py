@@ -154,6 +154,25 @@ def archive_path(output_dir: Path) -> Path:
     return output_dir / "downloaded.txt"
 
 
+def load_archive_ids(output_dir: Path) -> set[str]:
+    """Read downloaded.txt once into a set for O(1) membership checks."""
+    path = archive_path(output_dir)
+    ids: set[str] = set()
+    if not path.is_file():
+        return ids
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ids
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        ids.add(parts[-1] if parts else line)
+    return ids
+
+
 def output_template(track: Track) -> str:
     if track.is_playlist_track:
         folder = sanitize_folder_name(track.playlist_title)

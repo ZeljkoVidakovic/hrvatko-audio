@@ -44,10 +44,10 @@ def _sha256(path: Path) -> str:
 
 class VersionTests(unittest.TestCase):
     def test_version_is_036(self):
-        self.assertEqual(__version__, "0.3.6")
-        self.assertIn('"version": "0.3.6"', (WEB / "package.json").read_text(encoding="utf-8"))
-        self.assertIn('"version": "0.3.6"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
-        self.assertIn('APP_VERSION = "0.3.6"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, "0.3.7")
+        self.assertIn('"version": "0.3.7"', (WEB / "package.json").read_text(encoding="utf-8"))
+        self.assertIn('"version": "0.3.7"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertIn('APP_VERSION = "0.3.7"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
 
 
 class InstalledModeTests(unittest.TestCase):

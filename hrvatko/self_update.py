@@ -13,6 +13,7 @@ from typing import Any
 from urllib.request import Request, urlopen
 
 from hrvatko import __version__
+from hrvatko.net import build_ssl_context
 
 PORTABLE_EXE_NAME = "HrvatkoMP3Downloader.exe"
 SETUP_EXE_NAME = "HrvatkoMP3Downloader-Setup.exe"
@@ -174,7 +175,7 @@ def download_update_asset(
     part = destination.with_name(destination.name + ".part")
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"})
     try:
-        with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SEC) as response:
+        with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SEC, context=build_ssl_context()) as response:
             total = int(response.headers.get("Content-Length") or 0)
             written = 0
             with part.open("wb") as handle:

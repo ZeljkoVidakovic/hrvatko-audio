@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from hrvatko.net import build_ssl_context
+
 AUTH_COOKIE_NAMES = {
     "SID",
     "HSID",
@@ -156,7 +158,7 @@ def cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, tim
 
 
 def _http_json(url: str) -> Any:
-    with urllib.request.urlopen(url, timeout=2) as response:
+    with urllib.request.urlopen(url, timeout=2, context=build_ssl_context()) as response:
         return json.loads(response.read().decode("utf-8", errors="replace"))
 
 

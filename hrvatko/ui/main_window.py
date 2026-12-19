@@ -755,7 +755,7 @@ class MainWindow(QMainWindow):
 
     def _find_page(self, uid: str) -> QueuePage | None:
         for page in self.pages.values():
-            if page.track(uid):
+            if uid in page.track_by_uid:
                 return page
         return None
 

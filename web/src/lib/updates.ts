@@ -1,4 +1,4 @@
-export const APP_VERSION = "0.3.6";
+export const APP_VERSION = "0.3.7";
 
 export function parseVersion(value: string): number[] {
   return (value || "")

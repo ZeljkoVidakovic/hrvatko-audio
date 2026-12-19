@@ -3,3 +3,5 @@ yt-dlp>=2024.12.13
 mutagen>=1.47
 pillow>=10.0
 pdf417decoder>=1.0
+certifi>=2024.8.30
+truststore>=0.9.1

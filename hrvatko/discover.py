@@ -13,6 +13,7 @@ from urllib.error import URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
+from hrvatko.net import build_ssl_context
 from hrvatko.procutil import utf8_env
 from hrvatko.ytdlp import cookie_args, js_runtime_args, run_expand
 from hrvatko.binaries import ytdlp_command
@@ -22,7 +23,7 @@ MEDIA_RE = re.compile(
     r"""(?P<url>https?://[^\s"'<>\\]+?\.(?:mp4|webm|m3u8|mov|mkv|m4v|mpd)(?:\?[^\s"'<>\\]*)?)""",
     re.I,
 )
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.6"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HrvatkoMP3Downloader/0.3.7"
 MAX_HTML_BYTES = 2_000_000
 
 
@@ -254,7 +255,7 @@ def fetch_html(url: str, timeout: int = 15) -> str:
     if not is_public_http_url(url):
         raise ValueError("That URL is not a public http(s) address.")
     request = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml"})
-    with urlopen(request, timeout=timeout) as response:  # noqa: S310 - URL is validated as public http(s)
+    with urlopen(request, timeout=timeout, context=build_ssl_context()) as response:  # noqa: S310 - URL is validated as public http(s)
         content_type = str(response.headers.get("Content-Type") or "")
         raw = response.read(MAX_HTML_BYTES + 1)
     if len(raw) > MAX_HTML_BYTES:

@@ -2,7 +2,7 @@
 ; Per-user install, no admin/UAC prompt. Stable AppId so upgrades stay in place.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.6"
+  #define MyAppVersion "0.3.7"
 #endif
 
 #define MyAppName "Hrvatko MP3 Downloader"
