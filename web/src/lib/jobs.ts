@@ -7,6 +7,12 @@ import { checkBinaries } from "@/lib/binaries";
 import { runCleanup, startCleanupLoop } from "@/lib/cleanup";
 import { discoverUrl, isPublicHttpUrl, type DiscoveredVideo } from "@/lib/discover";
 import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
+import { downloadSpawnOptions, killProcessTree, stallTimeoutMs } from "@/lib/proc";
+import {
+  canStartDownload,
+  publicLimitState,
+  recordCompletedDownload,
+} from "@/lib/runtime-store";
 import {
   looksLikePlaylist,
   MODE_SINGLES,
@@ -274,6 +280,7 @@ export function snapshot(sid: string) {
     useArchive: session.useArchive,
     concurrency: session.concurrency,
     summary: { done, failed, active, total: tracks.length, progress },
+    downloadLimit: publicLimitState(sid, session.active.size),
   };
 }
 
@@ -499,6 +506,9 @@ export function startTab(sid: string, tabId: string) {
   if (tab.running) throw new Error("This tab is already downloading.");
   const pending = tab.tracks.filter((track) => track.status === "Queued" || track.status === "Failed");
   if (!pending.length) throw new Error("Add songs to this tab first.");
+  if (!canStartDownload(sid, session.active.size)) {
+    throw new Error("This browser session has reached its download limit.");
+  }
   for (const track of pending) {
     track.status = "Queued";
     track.error = "";
@@ -532,7 +542,7 @@ export function stopTab(sid: string, tabId: string) {
   tab.stoppedByUser = true;
   tab.paused = false;
   for (const track of tab.tracks) {
-    session.active.get(track.id)?.kill("SIGTERM");
+    killProcessTree(session.active.get(track.id));
   }
   log(session, "Stopping downloads...");
   maybeIdle(session, tab);
@@ -563,7 +573,7 @@ export function removeTracks(sid: string, tabId: string, trackIds: string[]) {
   for (const track of tab.tracks) {
     if (!ids.has(track.id)) continue;
     session.cancelled.add(track.id);
-    session.active.get(track.id)?.kill("SIGTERM");
+    killProcessTree(session.active.get(track.id));
   }
   tab.tracks = tab.tracks.filter((track) => !ids.has(track.id));
   return snapshot(sid);
@@ -593,7 +603,7 @@ export async function closeTab(sid: string, tabId: string, deleteFiles: boolean)
   if (tabNeedsCloseConfirm(tab.tracks) || tab.running) {
     tab.stopping = true;
     tab.stoppedByUser = true;
-    for (const track of tab.tracks) session.active.get(track.id)?.kill("SIGTERM");
+    for (const track of tab.tracks) killProcessTree(session.active.get(track.id));
     const deadline = Date.now() + 6000;
     while ([...session.active.keys()].some((id) => tab.tracks.some((track) => track.id === id)) && Date.now() < deadline) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 50));
@@ -691,6 +701,11 @@ function pump(session: SessionState) {
     }
     const pending = tab.tracks.filter((track) => track.status === "Queued" && !session.active.has(track.id));
     while (pending.length && activeCount(session) < session.concurrency && !tab.paused && !tab.stopping) {
+      if (!canStartDownload(session.sid, session.active.size)) {
+        log(session, "This browser session has reached its download limit.");
+        tab.running = false;
+        break;
+      }
       const track = pending.shift();
       if (!track) break;
       void downloadTrack(session, tab, track);
@@ -745,6 +760,7 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
       track.status = "Done";
       track.progress = 100;
       track.error = result.note;
+      noteCompletedDownload(session, tab, track, result.note);
       scheduleNext(session, result.note !== "Already in archive");
       return;
     }
@@ -765,6 +781,7 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
         track.status = "Done";
         track.progress = 100;
         track.error = "Saved without thumbnail";
+        noteCompletedDownload(session, tab, track, "Saved without thumbnail");
         scheduleNext(session, true);
         return;
       }
@@ -813,16 +830,25 @@ function runDownload(
   });
   log(session, `$ ${ytdlp} ${args.join(" ")}`);
   return new Promise((resolvePromise) => {
-    const child = spawn(ytdlp, args, {
-      windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
-    });
+    const child = spawn(ytdlp, args, downloadSpawnOptions());
     session.active.set(track.id, child);
     let pending = "";
     let collected = "";
     let finishedPath = "";
     let skipped = false;
+    let stalled = false;
+    let settled = false;
+    let lastActivity = Date.now();
+    const stallMs = stallTimeoutMs();
+    const stallTimer = setInterval(() => {
+      if (Date.now() - lastActivity < stallMs) return;
+      stalled = true;
+      log(session, `ERROR: Download stalled after ${Math.round(stallMs / 1000)}s with no yt-dlp/ffmpeg output.`);
+      killProcessTree(child);
+    }, Math.min(1000, Math.max(50, Math.floor(stallMs / 3))));
+    stallTimer.unref?.();
     const onChunk = (chunk: Buffer | string) => {
+      lastActivity = Date.now();
       pending += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? "";
@@ -842,26 +868,45 @@ function runDownload(
     };
     child.stdout?.on("data", onChunk);
     child.stderr?.on("data", onChunk);
-    child.on("close", (code) => {
+    const finish = (payload: { ok: boolean; stopped: boolean; error: string; note: string; output: string }) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(stallTimer);
       session.active.delete(track.id);
+      resolvePromise(payload);
+    };
+    child.on("error", (error) => {
+      finish({ ok: false, stopped: false, error: error.message, note: "", output: collected });
+    });
+    child.on("close", (code) => {
       if (session.cancelled.has(track.id) || !tab?.tracks.some((item) => item.id === track.id)) {
-        resolvePromise({ ok: false, stopped: true, error: "Removed", note: "", output: collected });
+        finish({ ok: false, stopped: true, error: "Removed", note: "", output: collected });
         return;
       }
       if (tab?.stopping) {
-        resolvePromise({ ok: false, stopped: true, error: "Stopped", note: "", output: collected });
+        finish({ ok: false, stopped: true, error: "Stopped", note: "", output: collected });
+        return;
+      }
+      if (stalled) {
+        finish({
+          ok: false,
+          stopped: false,
+          error: `Download stalled after ${Math.round(stallMs / 1000)}s with no yt-dlp/ffmpeg output.`,
+          note: "",
+          output: collected,
+        });
         return;
       }
       if (skipped) {
-        resolvePromise({ ok: true, stopped: false, error: "", note: "Already in archive", output: collected });
+        finish({ ok: true, stopped: false, error: "", note: "Already in archive", output: collected });
         return;
       }
       if (code === 0) {
         attachFile(session, track, finishedPath);
-        resolvePromise({ ok: true, stopped: false, error: "", note: "", output: collected });
+        finish({ ok: true, stopped: false, error: "", note: "", output: collected });
         return;
       }
-      resolvePromise({
+      finish({
         ok: false,
         stopped: false,
         error: lastError(collected) || `yt-dlp exited with code ${code}`,
@@ -870,6 +915,26 @@ function runDownload(
       });
     });
   });
+}
+
+function noteCompletedDownload(session: SessionState, tab: TabState, track: Track, note: string) {
+  if (note === "Already in archive" && !track.filePath) return;
+  try {
+    recordCompletedDownload({
+      id: crypto.randomUUID(),
+      timestamp: new Date().toISOString(),
+      title: track.title,
+      url: track.url,
+      filename: track.fileName || "",
+      mode: tab.mode,
+      format: track.mediaKind === "video" ? track.videoQuality || session.videoQuality : session.format,
+      sizeBytes: track.fileSizeExact ? track.fileSize : 0,
+      sessionId: session.sid,
+      status: "Done",
+    });
+  } catch {
+    // History must never break a finished download.
+  }
 }
 
 function attachFile(session: SessionState, track: Track, hinted: string) {

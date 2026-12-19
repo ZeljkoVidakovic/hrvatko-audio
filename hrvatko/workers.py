@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
@@ -12,7 +15,7 @@ from hrvatko.discover import DiscoveredVideo, discover_url
 from hrvatko.errors import classify_error, short_status, should_retry
 from hrvatko.i18n import t
 from hrvatko.models import Track, TrackStatus
-from hrvatko.procutil import text_kwargs
+from hrvatko.procutil import download_popen_kwargs, kill_process_tree, stall_timeout_seconds, text_kwargs
 from hrvatko.youtube_auth import (
     chrome_cookie_problem,
     export_sign_in_cookies,
@@ -35,15 +38,7 @@ from hrvatko.ytdlp import (
 
 
 def _popen_kwargs() -> dict:
-    kwargs = text_kwargs()
-    kwargs.update(
-        {
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "bufsize": 1,
-        }
-    )
-    return kwargs
+    return download_popen_kwargs()
 
 
 class SlotPool:
@@ -198,10 +193,7 @@ class DownloadWorker(QThread):
         self._stop = True
         proc = self._proc
         if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+            kill_process_tree(proc)
 
     def run(self) -> None:
         uid = self.track.uid
@@ -293,11 +285,40 @@ class DownloadWorker(QThread):
 
         assert self._proc.stdout is not None
         quality = self.track.quality
+        stalled = False
+        stall_limit = stall_timeout_seconds()
+        lines: Queue[str | None] = Queue()
+        stdout = self._proc.stdout
+
+        def _reader() -> None:
+            try:
+                for raw in stdout:
+                    lines.put(raw)
+            finally:
+                lines.put(None)
+
+        reader = Thread(target=_reader, daemon=True)
+        reader.start()
+        last_activity = time.monotonic()
         try:
-            for raw in self._proc.stdout:
+            while True:
                 if self._stop:
                     self._kill()
                     return False, "Stopped", hinted_path, collected, True
+                try:
+                    raw = lines.get(timeout=0.2)
+                except Empty:
+                    if time.monotonic() - last_activity >= stall_limit:
+                        stalled = True
+                        self.log.emit(
+                            f"ERROR: Download stalled after {int(stall_limit)}s with no yt-dlp/ffmpeg output."
+                        )
+                        self._kill()
+                        break
+                    continue
+                if raw is None:
+                    break
+                last_activity = time.monotonic()
                 line = raw.rstrip("\n")
                 if not line:
                     continue
@@ -326,9 +347,18 @@ class DownloadWorker(QThread):
         finally:
             rc = self._proc.wait()
             self._proc = None
+            reader.join(timeout=1)
 
         if self._stop:
             return False, "Stopped", hinted_path, collected, True
+        if stalled:
+            return (
+                False,
+                f"Download stalled after {int(stall_limit)}s with no yt-dlp/ffmpeg output.",
+                hinted_path,
+                collected,
+                False,
+            )
         if skipped:
             return True, "skipped", hinted_path, collected, False
         if rc == 0:
@@ -346,17 +376,7 @@ class DownloadWorker(QThread):
             apply_actual_size(self.track, found)
 
     def _kill(self) -> None:
-        proc = self._proc
-        if not proc or proc.poll() is not None:
-            return
-        try:
-            proc.terminate()
-            try:
-                proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        except OSError:
-            pass
+        kill_process_tree(self._proc)
 
 
 class UpdateWorker(QThread):
@@ -371,7 +391,7 @@ class UpdateWorker(QThread):
         command = [*ytdlp_command(self.ytdlp), "-U"]
         self.log.emit("$ " + " ".join(command))
         kwargs = text_kwargs()
-        kwargs.update({"capture_output": True, "timeout": 120})
+        kwargs.update({"capture_output": True, "timeout": 120, "stdin": subprocess.DEVNULL})
         try:
             result = subprocess.run(command, **kwargs)
         except subprocess.TimeoutExpired:

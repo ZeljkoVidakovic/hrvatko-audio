@@ -142,6 +142,7 @@ def check_binaries(ytdlp_path: str = "", ffmpeg_path: str = "") -> BinaryStatus:
 
 
 def _hidden_kwargs() -> dict:
+    kwargs: dict = {"stdin": subprocess.DEVNULL}
     if sys.platform == "win32":
-        return {"creationflags": subprocess.CREATE_NO_WINDOW}
-    return {}
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return kwargs

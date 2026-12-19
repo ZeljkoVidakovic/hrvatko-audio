@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { downloadSpawnOptions, killProcessTree } from "@/lib/proc";
 
 export type AudioFormat = "mp3" | "original" | "flac";
 export type VideoQuality = "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
@@ -163,6 +164,8 @@ export function downloadArgs(options: {
     "3",
     "--fragment-retries",
     "3",
+    "--socket-timeout",
+    "30",
     ...jsRuntimeArgs(),
     "-f",
     formatSelector,
@@ -324,14 +327,11 @@ export function runCapture(command: string, args: string[], timeoutMs = 180000):
   stderr: string;
 }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
-    });
+    const child = spawn(command, args, downloadSpawnOptions());
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill("SIGTERM");
+      killProcessTree(child);
       reject(new Error("Timed out while reading the URL."));
     }, timeoutMs);
     child.stdout.on("data", (chunk) => {

@@ -89,7 +89,22 @@ type Snapshot = {
   useArchive: boolean;
   concurrency: number;
   error?: string;
+  downloadLimit?: {
+    maxDownloadsPerSession: number;
+    updatedAt: string;
+    sessionDownloadedCount: number;
+    remainingDownloads: number | null;
+  };
 };
+
+type PublicLimit = {
+  maxDownloadsPerSession: number;
+  updatedAt: string;
+  sessionDownloadedCount: number;
+  remainingDownloads: number | null;
+};
+
+const ACTIVE_STATUSES = new Set(["Downloading", "Retrying (fallback)", "Converting"]);
 
 const MODE_SINGLES: Record<Mode, string> = {
   music: "singles",
@@ -159,6 +174,8 @@ export function Downloader() {
   const [selected, setSelected] = useState<string[]>([]);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDesc, setSortDesc] = useState(false);
+  const [activeFirst, setActiveFirst] = useState(false);
+  const [limitState, setLimitState] = useState<PublicLimit | null>(null);
   const [downloadAllOpen, setDownloadAllOpen] = useState(false);
   const [copied, setCopied] = useState("");
   const [site, setSite] = useState<SiteDonation | null>(null);
@@ -172,16 +189,44 @@ export function Downloader() {
   }
 
   useEffect(() => {
-    const saved = window.localStorage.getItem("hrvatko-lang");
-    if (saved === "hr" || saved === "en") {
-      setLang(saved);
-      setInstrLang(saved);
-    }
-    refresh().catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load the queue."));
-    fetch(withBase("/api/site-config"), { credentials: "same-origin" })
-      .then((response) => response.json())
-      .then((data: SiteDonation) => setSite(data))
-      .catch(() => undefined);
+    const timer = window.setTimeout(() => {
+      const saved = window.localStorage.getItem("hrvatko-lang");
+      if (saved === "hr" || saved === "en") {
+        setLang(saved);
+        setInstrLang(saved);
+      }
+      if (window.localStorage.getItem("hrvatko-active-first") === "1") setActiveFirst(true);
+      refresh().catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load the queue."));
+      fetch(withBase("/api/site-config"), { credentials: "same-origin" })
+        .then((response) => response.json())
+        .then((data: SiteDonation) => setSite(data))
+        .catch(() => undefined);
+      void refreshLimit(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  async function refreshLimit(visit = false) {
+    const response = await fetch(withBase(`/api/settings/public${visit ? "?visit=1" : ""}`), {
+      credentials: "same-origin",
+    });
+    if (!response.ok) return;
+    const data = (await response.json()) as PublicLimit;
+    setLimitState(data);
+  }
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void refreshLimit(false);
+    }, 7000);
+    const onFocus = () => {
+      void refreshLimit(false);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   useEffect(() => {
@@ -221,10 +266,6 @@ export function Downloader() {
   useEffect(() => {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [logText, logOpen]);
-
-  useEffect(() => {
-    if (snapshot && !modeTabs.some((tab) => tab.id === activeId)) setActiveId(MODE_SINGLES[mode]);
-  }, [snapshot, activeId, mode, modeTabs]);
 
   useEffect(() => {
     if (!donateOpen && !picker) return;
@@ -271,14 +312,25 @@ export function Downloader() {
       : Math.round(summaryTracks.reduce((sum, track) => sum + (track.status === "Done" ? 100 : track.progress), 0) / summaryTracks.length);
   const sizeInfo = queueSize(summaryTracks, mode === "music" ? snapshot?.format ?? "mp3" : snapshot?.videoQuality ?? "best");
   const sizeLabel = t(lang, sizeInfo.exact && summaryTracks.length ? "exact_size" : "est_size", { size: formatSize(sizeInfo.bytes) });
-  const visibleTracks = [...summaryTracks].sort((left, right) => {
+  const compareTracks = (left: Track, right: Track) => {
     if (!sortKey) return 0;
     let cmp = 0;
     if (sortKey === "title") cmp = left.title.localeCompare(right.title);
     else if (sortKey === "progress") cmp = (left.status === "Done" ? 100 : left.progress) - (right.status === "Done" ? 100 : right.progress);
     else cmp = left.status.localeCompare(right.status);
     return sortDesc ? -cmp : cmp;
-  });
+  };
+  const visibleTracks = (() => {
+    const rows = [...summaryTracks];
+    if (!activeFirst) return rows.sort(compareTracks);
+    const activeRows = rows.filter((track) => ACTIVE_STATUSES.has(track.status)).sort(compareTracks);
+    const rest = rows.filter((track) => !ACTIVE_STATUSES.has(track.status)).sort(compareTracks);
+    return [...activeRows, ...rest];
+  })();
+  const sessionLimit = limitState ?? snapshot?.downloadLimit ?? null;
+  const limitActive = Boolean(sessionLimit && sessionLimit.maxDownloadsPerSession > 0);
+  const remainingDownloads = sessionLimit?.remainingDownloads;
+  const limitReached = Boolean(limitActive && remainingDownloads === 0);
 
   function toggleSort(next: SortKey) {
     if (sortKey === next) setSortDesc((current) => !current);
@@ -328,6 +380,35 @@ export function Downloader() {
           </Button>
         </div>
       </header>
+
+      {limitActive && sessionLimit ? (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 px-4 py-3 text-sm text-amber-50">
+          <p className="font-medium">{t(lang, "limit_banner_title")}</p>
+          <p className="mt-1 text-amber-100/90">
+            {limitReached
+              ? t(lang, "limit_reached", { limit: sessionLimit.maxDownloadsPerSession })
+              : t(lang, "limit_banner_body", {
+                  limit: sessionLimit.maxDownloadsPerSession,
+                  remaining: sessionLimit.remainingDownloads ?? 0,
+                })}
+          </p>
+          <p className="mt-1 text-amber-100/80">{t(lang, "limit_banner_thanks")}</p>
+          <Button
+            className="mt-3"
+            variant="outline"
+            onClick={() => {
+              setCopied("");
+              setDonateOpen(true);
+              fetch(withBase("/api/site-config"), { credentials: "same-origin" })
+                .then((response) => response.json())
+                .then((data: SiteDonation) => setSite(data))
+                .catch(() => undefined);
+            }}
+          >
+            {t(lang, "limit_donate")}
+          </Button>
+        </div>
+      ) : null}
 
       {snapshot && !snapshot.binaries.ok ? (
         <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-100">
@@ -504,7 +585,12 @@ export function Downloader() {
       {active ? (
         <>
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy || active.running || active.tracks.length === 0} onClick={() => void post("/api/queue/start", { tabId: active.id })}>
+            <Button
+              disabled={busy || active.running || active.tracks.length === 0 || limitReached}
+              onClick={() => {
+                void refreshLimit(false).then(() => post("/api/queue/start", { tabId: active.id }));
+              }}
+            >
               {t(lang, "start")}
             </Button>
             <Button variant="outline" disabled={!active.running || busy} onClick={() => void post("/api/queue/pause", { tabId: active.id })}>
@@ -533,6 +619,17 @@ export function Downloader() {
             >
               {t(lang, "remove_selected")}
             </Button>
+            <label className="flex items-center gap-2 text-sm" title={t(lang, "active_first_tip")}>
+              <Checkbox
+                checked={activeFirst}
+                onCheckedChange={(checked) => {
+                  const next = checked === true;
+                  setActiveFirst(next);
+                  window.localStorage.setItem("hrvatko-active-first", next ? "1" : "0");
+                }}
+              />
+              {t(lang, "active_first")}
+            </label>
           </div>
           <div className="flex items-center justify-between text-sm text-muted-foreground">
             <span>

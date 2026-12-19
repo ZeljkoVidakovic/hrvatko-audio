@@ -40,3 +40,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# persistent runtime data (admin settings, analytics, download history)
+/.data/
+/data/
