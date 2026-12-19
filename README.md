@@ -1,0 +1,113 @@
+# Hrvatko MP3 Downloader
+
+A Windows desktop app that wraps [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/) to download YouTube songs and playlists in the highest available audio quality.
+
+Paste one or more URLs, expand playlists into individual tracks, and download with automatic quality fallbacks so a single 403 or format error does not stop the rest of the queue.
+
+## Features
+
+- Multi-line URL box and download queue
+- Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
+- Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC
+- Quality fallback chain (up to 3 attempts per song):
+  1. `bestaudio/best`
+  2. `bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best` with `--extractor-args "youtube:player_client=default,web,android"`
+  3. A further client/format fallback if the second attempt fails
+- Optional browser cookies (`--cookies-from-browser`) for Chrome, Edge, or Firefox
+- Configurable delay between tracks and 1–4 concurrent downloads (default 2)
+- Download archive (`downloaded.txt`) so re-running a playlist skips finished songs
+- Metadata and thumbnail embedding, without failing the track if the thumbnail cannot be embedded
+- Playlist tracks saved in a subfolder named after the playlist as `001 - Title.ext`
+- Dark live status table, overall progress, pause/stop, retry failed, and a collapsible yt-dlp log
+- Startup check for yt-dlp and ffmpeg, with optional paths in Settings
+
+## Requirements
+
+- Windows 10/11 (the app also runs on Linux/macOS for development)
+- Python 3.10 or newer
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) on PATH, or `yt-dlp.exe` selected in Settings
+- [FFmpeg](https://ffmpeg.org/download.html) on PATH, or `ffmpeg.exe` selected in Settings
+
+## Web app
+
+A browser version lives in `web/`. It uses the same yt-dlp and ffmpeg tools, shows the live queue, and lets you download finished files from the page.
+
+```bat
+cd web
+npm install
+npm run dev
+```
+
+## Run from source
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python main.py
+```
+
+Or double-click `run.bat` after installing the requirements.
+
+On first launch the app looks for `yt-dlp` and `ffmpeg`. If either is missing, a banner and dialog explain how to install them or browse to the `.exe` files.
+
+The last output folder and other options are stored in:
+
+- Windows: `%APPDATA%\HrvatkoMP3Downloader\config.json`
+- Linux: `~/.config/hrvatko-mp3-downloader/config.json`
+
+## How to use
+
+1. Choose an output folder.
+2. Paste song or playlist URLs, one per line, and click **Add to Queue**.
+3. Pick MP3, original audio, or FLAC. Enable browser cookies if YouTube returns 403.
+4. Click **Start**. Watch per-track progress, speed/ETA, and status. If YouTube returns 403 or asks you to sign in, set **Browser cookies** to Chrome, Edge, or Firefox and retry.
+5. Use **Pause**, **Stop**, **Retry Failed**, **Clear Completed**, and **Open Output Folder** as needed.
+6. Open the live log at the bottom if a track fails.
+
+Keep concurrency at 1–2 and leave the default 2.5 second delay for large playlists.
+
+## Download the Windows .exe
+
+The newest automated build is always available here:
+
+https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/latest/HrvatkoMP3Downloader.exe
+
+Versioned builds are published from `v*` tags on the [Releases](https://github.com/ZeljkoVidakovic/hrvatko-audio/releases) page.
+
+yt-dlp and FFmpeg are **not** bundled. Keep `yt-dlp.exe` and `ffmpeg.exe` on PATH, put them next to `HrvatkoMP3Downloader.exe`, or point Settings at those files after launching the packaged app.
+
+## Package a standalone .exe with PyInstaller
+
+From the project folder, with the virtual environment active:
+
+```bat
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
+
+That runs:
+
+```bat
+pyinstaller --noconfirm --clean --onefile --windowed --name "HrvatkoMP3Downloader" --collect-all PySide6 main.py
+```
+
+The executable is written to `dist\HrvatkoMP3Downloader.exe`.
+
+GitHub Actions builds this `.exe` on every push to `main`, on `v*` tags, and on manual workflow runs.
+
+## Project layout
+
+```
+main.py                 Launch the app
+hrvatko/app.py          Qt application bootstrap
+hrvatko/config.py       Local config (last folder, format, paths)
+hrvatko/binaries.py     Find yt-dlp and ffmpeg
+hrvatko/ytdlp.py        Commands, playlist expansion, progress parsing
+hrvatko/workers.py      QThread expand/download/update workers
+hrvatko/ui/             Main window, settings, dark theme
+```
+
+## Notes
+
+Use this tool only for content you have the right to download. Respect YouTube’s terms and copyright law.

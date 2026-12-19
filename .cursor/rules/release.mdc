@@ -1,0 +1,17 @@
+---
+description: Standing Windows release process for Hrvatko MP3 Downloader
+alwaysApply: true
+---
+
+# Release rule
+
+After every app update:
+
+1. Run tests (`pytest`).
+2. Commit the change.
+3. Push to both `origin` and `github` on `main`.
+4. For a versioned release, also push a `vX.Y.Z` tag.
+5. Wait for the GitHub Actions Windows build in `.github/workflows/release-windows.yml` to finish.
+6. Return the direct `.exe` download URL from GitHub Releases:
+   - Rolling newest build: `https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/latest/HrvatkoMP3Downloader.exe`
+   - Versioned build: `https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/vX.Y.Z/HrvatkoMP3Downloader.exe`

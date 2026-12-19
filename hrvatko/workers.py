@@ -1,0 +1,428 @@
+"""Background workers that expand playlists and download tracks without freezing the UI."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QThread, QTimer, Signal
+
+from hrvatko.binaries import ytdlp_command
+from hrvatko.models import Track, TrackStatus
+from hrvatko.ytdlp import (
+    FALLBACK_ATTEMPTS,
+    DownloadOptions,
+    download_command,
+    expand_command,
+    find_output_file,
+    looks_like_thumbnail_failure,
+    parse_progress_line,
+    run_expand,
+    tracks_from_dump_lines,
+)
+
+
+def _popen_kwargs() -> dict:
+    kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "bufsize": 1,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return kwargs
+
+
+class ExpandWorker(QThread):
+    log = Signal(str)
+    track_found = Signal(object)
+    url_failed = Signal(str, str)
+    finished_ok = Signal(int)
+
+    def __init__(self, urls: list[str], ytdlp: str, cookies_browser: str, parent=None):
+        super().__init__(parent)
+        self.urls = urls
+        self.ytdlp = ytdlp
+        self.cookies_browser = cookies_browser
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        added = 0
+        for url in self.urls:
+            if self._stop:
+                break
+            self.log.emit(f"Resolving {url}")
+            tracks, output, error = self._expand_url(url)
+            for line in output.splitlines():
+                text = line.strip()
+                if text and not text.startswith("{"):
+                    self.log.emit(text)
+            if not tracks:
+                self.url_failed.emit(url, error or "Could not read any tracks from this URL.")
+                continue
+            for track in tracks:
+                self.track_found.emit(track)
+                added += 1
+            self.log.emit(f"Queued {len(tracks)} track(s) from {url}")
+        self.finished_ok.emit(added)
+
+    def _expand_url(self, url: str) -> tuple[list, str, str]:
+        attempts = [None, "youtube:player_client=default,web,android"]
+        last_output = ""
+        last_error = ""
+        for extractor_args in attempts:
+            if self._stop:
+                break
+            command = expand_command(self.ytdlp, url, self.cookies_browser, extractor_args)
+            try:
+                result = run_expand(command)
+            except subprocess.TimeoutExpired:
+                last_error = "Timed out while reading the URL."
+                self.log.emit(f"ERROR: timed out resolving {url}")
+                continue
+            except OSError as exc:
+                return [], "", str(exc)
+            last_output = (result.stdout or "") + ("\n" + result.stderr if result.stderr else "")
+            tracks = tracks_from_dump_lines(last_output.splitlines(), url)
+            if tracks:
+                return tracks, last_output, ""
+            last_error = _last_error(last_output) or "Could not read any tracks from this URL."
+        return [], last_output, last_error
+
+
+class DownloadWorker(QThread):
+    log = Signal(str)
+    progress = Signal(str, float, str, str, str)  # uid, percent, speed, eta, quality
+    status = Signal(str, str, str)  # uid, status, error
+    finished_track = Signal(str, bool, str)  # uid, ok, note
+
+    def __init__(self, track: Track, options: DownloadOptions, parent=None):
+        super().__init__(parent)
+        self.track = track
+        self.options = options
+        self._stop = False
+        self._proc: subprocess.Popen[str] | None = None
+
+    def stop(self) -> None:
+        self._stop = True
+        proc = self._proc
+        if proc and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+    def run(self) -> None:
+        uid = self.track.uid
+        last_error = "Download failed."
+        hinted_path = ""
+        collected: list[str] = []
+
+        for attempt in range(len(FALLBACK_ATTEMPTS)):
+            if self._stop:
+                self.status.emit(uid, TrackStatus.QUEUED.value, "")
+                self.finished_track.emit(uid, False, "Stopped")
+                return
+
+            embed_thumbnail = True
+            if attempt == 0:
+                self.status.emit(uid, TrackStatus.DOWNLOADING.value, "")
+            else:
+                self.status.emit(uid, TrackStatus.RETRYING.value, last_error)
+                self.log.emit(
+                    f"Retrying {self.track.title} with fallback {attempt + 1}/{len(FALLBACK_ATTEMPTS)}"
+                )
+
+            ok, last_error, hinted_path, collected, stopped = self._run_once(
+                attempt, embed_thumbnail=True
+            )
+            if stopped:
+                self.status.emit(uid, TrackStatus.QUEUED.value, "")
+                self.finished_track.emit(uid, False, "Stopped")
+                return
+            if ok:
+                note = "Already in archive" if last_error == "skipped" else ""
+                self.progress.emit(uid, 100.0, "", "", self.track.quality)
+                self.status.emit(uid, TrackStatus.DONE.value, note)
+                self.finished_track.emit(uid, True, note)
+                return
+
+            if looks_like_thumbnail_failure("\n".join(collected)):
+                self.log.emit(
+                    f"Thumbnail embedding failed for {self.track.title}; retrying without thumbnail."
+                )
+                ok, last_error, hinted_path, collected, stopped = self._run_once(
+                    attempt, embed_thumbnail=False
+                )
+                if stopped:
+                    self.status.emit(uid, TrackStatus.QUEUED.value, "")
+                    self.finished_track.emit(uid, False, "Stopped")
+                    return
+                if ok:
+                    self.progress.emit(uid, 100.0, "", "", self.track.quality)
+                    self.status.emit(uid, TrackStatus.DONE.value, "Saved without thumbnail")
+                    self.finished_track.emit(uid, True, "Saved without thumbnail")
+                    return
+
+            existing = find_output_file(self.options.output_dir, self.track, hinted_path)
+            if existing and looks_like_thumbnail_failure("\n".join(collected)):
+                self.status.emit(uid, TrackStatus.DONE.value, "Saved without thumbnail")
+                self.finished_track.emit(uid, True, "Saved without thumbnail")
+                return
+
+        self.status.emit(uid, TrackStatus.FAILED.value, last_error)
+        self.finished_track.emit(uid, False, last_error)
+
+    def _run_once(
+        self, attempt: int, embed_thumbnail: bool
+    ) -> tuple[bool, str, str, list[str], bool]:
+        command = download_command(
+            self.track, self.options, attempt, embed_thumbnail=embed_thumbnail
+        )
+        self.log.emit("$ " + " ".join(_quote(part) for part in command))
+        collected: list[str] = []
+        hinted_path = ""
+        skipped = False
+        try:
+            self._proc = subprocess.Popen(command, **_popen_kwargs())
+        except OSError as exc:
+            return False, str(exc), "", collected, False
+
+        assert self._proc.stdout is not None
+        quality = self.track.quality
+        try:
+            for raw in self._proc.stdout:
+                if self._stop:
+                    self._kill()
+                    return False, "Stopped", hinted_path, collected, True
+                line = raw.rstrip("\n")
+                if not line:
+                    continue
+                collected.append(line)
+                self.log.emit(line)
+                update = parse_progress_line(line)
+                if update.quality:
+                    quality = update.quality
+                    self.track.quality = quality
+                if update.converting:
+                    self.status.emit(self.track.uid, TrackStatus.CONVERTING.value, "")
+                if update.percent is not None:
+                    self.progress.emit(
+                        self.track.uid,
+                        update.percent,
+                        update.speed,
+                        update.eta,
+                        quality,
+                    )
+                if update.finished_path:
+                    hinted_path = update.finished_path
+                if update.already_done:
+                    skipped = True
+                if update.destination:
+                    hinted_path = update.destination
+        finally:
+            rc = self._proc.wait()
+            self._proc = None
+
+        if self._stop:
+            return False, "Stopped", hinted_path, collected, True
+        if skipped:
+            return True, "skipped", hinted_path, collected, False
+        if rc == 0:
+            return True, "", hinted_path, collected, False
+
+        existing = find_output_file(self.options.output_dir, self.track, hinted_path)
+        output = "\n".join(collected)
+        if existing and looks_like_thumbnail_failure(output):
+            return True, "", str(existing), collected, False
+        return False, _last_error(output) or f"yt-dlp exited with code {rc}", hinted_path, collected, False
+
+    def _kill(self) -> None:
+        proc = self._proc
+        if not proc or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except OSError:
+            pass
+
+
+class UpdateWorker(QThread):
+    log = Signal(str)
+    finished_text = Signal(str, bool)
+
+    def __init__(self, ytdlp: str, parent=None):
+        super().__init__(parent)
+        self.ytdlp = ytdlp
+
+    def run(self) -> None:
+        command = [*ytdlp_command(self.ytdlp), "-U"]
+        self.log.emit("$ " + " ".join(command))
+        kwargs: dict = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 120,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        try:
+            result = subprocess.run(command, **kwargs)
+        except subprocess.TimeoutExpired:
+            self.finished_text.emit("yt-dlp update timed out.", False)
+            return
+        except OSError as exc:
+            self.finished_text.emit(str(exc), False)
+            return
+        text = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
+        self.log.emit(text or "(no output)")
+        self.finished_text.emit(text or "Update finished with no output.", result.returncode == 0)
+
+
+class DownloadManager(QObject):
+    """Schedules DownloadWorker threads with a concurrency cap and inter-track delay."""
+
+    log = Signal(str)
+    track_progress = Signal(str, float, str, str, str)
+    track_status = Signal(str, str, str)
+    track_finished = Signal(str, bool, str)
+    queue_idle = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._tracks: dict[str, Track] = {}
+        self._pending: list[str] = []
+        self._workers: dict[str, DownloadWorker] = {}
+        self._options: DownloadOptions | None = None
+        self._concurrency = 2
+        self._delay = 2.5
+        self._running = False
+        self._paused = False
+        self._stopping = False
+
+    def configure(self, options: DownloadOptions, concurrency: int, delay_seconds: float) -> None:
+        self._options = options
+        self._concurrency = max(1, min(4, int(concurrency)))
+        self._delay = max(0.0, float(delay_seconds))
+
+    def set_tracks(self, tracks: list[Track]) -> None:
+        self._tracks = {track.uid: track for track in tracks}
+
+    def start(self, tracks: list[Track]) -> None:
+        self.set_tracks(tracks)
+        self._pending = [
+            track.uid
+            for track in tracks
+            if track.status in {TrackStatus.QUEUED, TrackStatus.FAILED}
+        ]
+        for uid in self._pending:
+            track = self._tracks[uid]
+            if track.status == TrackStatus.FAILED:
+                track.status = TrackStatus.QUEUED
+                track.error = ""
+                track.progress = 0.0
+                self.track_status.emit(uid, TrackStatus.QUEUED.value, "")
+        self._running = True
+        self._paused = False
+        self._stopping = False
+        self._pump()
+
+    def pause(self) -> None:
+        self._paused = True
+        self.log.emit("Paused. Current downloads will finish, then the queue will wait.")
+
+    def resume(self) -> None:
+        if not self._running:
+            return
+        self._paused = False
+        self.log.emit("Resumed.")
+        self._pump()
+
+    def stop(self) -> None:
+        self._stopping = True
+        self._paused = False
+        self._pending.clear()
+        for worker in list(self._workers.values()):
+            worker.stop()
+        self.log.emit("Stopping downloads...")
+
+    def is_running(self) -> bool:
+        return self._running
+
+    def is_paused(self) -> bool:
+        return self._paused
+
+    def active_count(self) -> int:
+        return len(self._workers)
+
+    def _pump(self) -> None:
+        if not self._running or self._paused or self._stopping or not self._options:
+            self._maybe_idle()
+            return
+        while (
+            self._pending
+            and len(self._workers) < self._concurrency
+            and not self._paused
+            and not self._stopping
+        ):
+            uid = self._pending.pop(0)
+            track = self._tracks.get(uid)
+            if not track or track.status == TrackStatus.DONE:
+                continue
+            worker = DownloadWorker(track, self._options, self)
+            worker.log.connect(self.log)
+            worker.progress.connect(self.track_progress)
+            worker.status.connect(self.track_status)
+            worker.finished_track.connect(self._on_worker_finished)
+            self._workers[uid] = worker
+            worker.start()
+        self._maybe_idle()
+
+    def _on_worker_finished(self, uid: str, ok: bool, note: str) -> None:
+        worker = self._workers.pop(uid, None)
+        if worker:
+            worker.wait(1000)
+        self.track_finished.emit(uid, ok, note)
+        if self._stopping:
+            self._maybe_idle()
+            return
+        if self._delay > 0 and ok and note != "Already in archive":
+            QTimer.singleShot(int(self._delay * 1000), self._pump)
+        else:
+            self._pump()
+
+    def _maybe_idle(self) -> None:
+        if self._workers:
+            return
+        if self._stopping or (self._running and not self._pending and not self._paused):
+            self._running = False
+            self._stopping = False
+            self.queue_idle.emit()
+        elif self._paused and not self._workers:
+            self.log.emit("Queue paused.")
+
+
+def _last_error(output: str) -> str:
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    for line in reversed(lines):
+        if line.startswith("ERROR:"):
+            return line[6:].strip() or line
+    return lines[-1] if lines else ""
+
+
+def _quote(part: str) -> str:
+    if " " in part:
+        return f'"{part}"'
+    return part

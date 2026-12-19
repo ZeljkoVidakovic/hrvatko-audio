@@ -1,0 +1,345 @@
+"""Build yt-dlp commands and parse playlist metadata plus live progress."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable
+
+from hrvatko.binaries import ytdlp_command
+from hrvatko.models import Track
+
+
+PROGRESS_RE = re.compile(
+    r"\[download\]\s+(?P<pct>\d+(?:\.\d+)?)%"
+    r"(?:\s+of\s+~?\s*(?P<size>\S+))?"
+    r"(?:\s+in\s+(?P<elapsed>\S+))?"
+    r"(?:\s+at\s+(?P<speed>Unknown B/s|\S+))?"
+    r"(?:\s+ETA\s+(?P<eta>\S+))?",
+    re.IGNORECASE,
+)
+FORMAT_RE = re.compile(
+    r"Downloading(?:\s+\d+)?\s+format(?:\(s\))?:\s*(?P<fmt>.+)$",
+    re.IGNORECASE,
+)
+DEST_RE = re.compile(r"\[(?:download|ExtractAudio|ffmpeg)\]\s+Destination:\s+(?P<path>.+)$")
+ALREADY_RE = re.compile(r"has already been downloaded|already been recorded in the archive", re.I)
+THUMB_FAIL_RE = re.compile(r"thumbnail|embed", re.I)
+ERROR_RE = re.compile(r"^(ERROR:|WARNING:)", re.I)
+
+FORMAT_LABELS = {
+    "mp3": "MP3 320 / best VBR",
+    "original": "Original best audio",
+    "flac": "FLAC",
+}
+
+# Attempt 1 is highest quality. Later attempts relax format choice and player clients.
+FALLBACK_ATTEMPTS: list[dict[str, str | None]] = [
+    {"format": "bestaudio/best", "extractor_args": None},
+    {
+        "format": "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best",
+        "extractor_args": "youtube:player_client=default,web,android",
+    },
+    {
+        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "extractor_args": "youtube:player_client=android,web",
+    },
+]
+
+
+@dataclass
+class DownloadOptions:
+    ytdlp: str
+    ffmpeg: str
+    output_dir: Path
+    audio_format: str = "mp3"
+    cookies_browser: str = "none"
+    use_archive: bool = True
+    embed_thumbnail: bool = True
+
+
+@dataclass
+class ProgressUpdate:
+    percent: float | None = None
+    speed: str = ""
+    eta: str = ""
+    quality: str = ""
+    destination: str = ""
+    converting: bool = False
+    already_done: bool = False
+    finished_path: str = ""
+    error_line: str = ""
+
+
+def parse_urls(text: str) -> list[str]:
+    urls: list[str] = []
+    seen: set[str] = set()
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not re.match(r"^https?://", line, re.I):
+            continue
+        if line not in seen:
+            seen.add(line)
+            urls.append(line)
+    return urls
+
+
+def sanitize_folder_name(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*]', "_", name).strip(" .")
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned[:120] or "Playlist"
+
+
+def archive_path(output_dir: Path) -> Path:
+    return output_dir / "downloaded.txt"
+
+
+def output_template(track: Track) -> str:
+    if track.is_playlist_track:
+        folder = sanitize_folder_name(track.playlist_title)
+        index = track.playlist_index if track.playlist_index is not None else 0
+        return f"{folder}/{index:03d} - %(title)s.%(ext)s"
+    return "%(title)s.%(ext)s"
+
+
+def cookie_args(browser: str) -> list[str]:
+    if browser and browser != "none":
+        return ["--cookies-from-browser", browser]
+    return []
+
+
+def js_runtime_args() -> list[str]:
+    for runtime in ("deno", "node", "bun"):
+        if shutil.which(runtime):
+            return ["--js-runtimes", runtime]
+    return []
+
+
+def ffmpeg_args(ffmpeg: str) -> list[str]:
+    path = Path(ffmpeg)
+    location = str(path.parent if path.is_file() else path)
+    return ["--ffmpeg-location", location]
+
+
+def expand_command(
+    ytdlp: str,
+    url: str,
+    cookies_browser: str = "none",
+    extractor_args: str | None = None,
+) -> list[str]:
+    cmd = [
+        *ytdlp_command(ytdlp),
+        "--flat-playlist",
+        "--dump-json",
+        "--skip-download",
+        "--no-warnings",
+        "--ignore-errors",
+        "--yes-playlist",
+        *js_runtime_args(),
+        *cookie_args(cookies_browser),
+    ]
+    if extractor_args:
+        cmd.extend(["--extractor-args", extractor_args])
+    cmd.append(url)
+    return cmd
+
+
+def download_command(
+    track: Track,
+    options: DownloadOptions,
+    attempt: int,
+    embed_thumbnail: bool = True,
+) -> list[str]:
+    spec = FALLBACK_ATTEMPTS[min(attempt, len(FALLBACK_ATTEMPTS) - 1)]
+    cmd = [
+        *ytdlp_command(options.ytdlp),
+        "--newline",
+        "--no-colors",
+        "--progress",
+        "--no-mtime",
+        "--windows-filenames",
+        "--no-playlist",
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "3",
+        *js_runtime_args(),
+        "-f",
+        str(spec["format"]),
+        "-o",
+        output_template(track),
+        "-P",
+        str(options.output_dir),
+        *ffmpeg_args(options.ffmpeg),
+        "--embed-metadata",
+        "--print",
+        "after_move:HRVATKO_FILE:%(filepath)s",
+        "--no-simulate",
+    ]
+    if embed_thumbnail:
+        cmd.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"])
+    if spec["extractor_args"]:
+        cmd.extend(["--extractor-args", str(spec["extractor_args"])])
+    cmd.extend(cookie_args(options.cookies_browser))
+    if options.use_archive:
+        cmd.extend(["--download-archive", str(archive_path(options.output_dir))])
+
+    if options.audio_format == "mp3":
+        cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
+    elif options.audio_format == "flac":
+        cmd.extend(["-x", "--audio-format", "flac", "--audio-quality", "0"])
+    # original: keep bestaudio container (m4a/opus/webm)
+
+    cmd.append(track.url)
+    return cmd
+
+
+def tracks_from_dump_lines(lines: Iterable[str], source_url: str) -> list[Track]:
+    entries: list[dict[str, Any]] = []
+    for line in lines:
+        text = line.strip()
+        if not text.startswith("{"):
+            continue
+        try:
+            payload = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            entries.append(payload)
+
+    if not entries:
+        return []
+
+    playlist_title = ""
+    playlist_count = 0
+    for entry in entries:
+        playlist_title = (
+            entry.get("playlist_title")
+            or entry.get("playlist")
+            or playlist_title
+        )
+        if entry.get("playlist_count"):
+            playlist_count = int(entry["playlist_count"])
+    is_playlist = len(entries) > 1 or playlist_count > 1 or _looks_like_playlist(source_url)
+
+    tracks: list[Track] = []
+    for i, entry in enumerate(entries, start=1):
+        video_id = str(entry.get("id") or "")
+        title = str(entry.get("title") or entry.get("id") or source_url)
+        url = (
+            entry.get("webpage_url")
+            or entry.get("url")
+            or (f"https://www.youtube.com/watch?v={video_id}" if video_id else source_url)
+        )
+        if url and not str(url).startswith("http"):
+            url = f"https://www.youtube.com/watch?v={url}"
+        index = entry.get("playlist_index") or entry.get("playlist_autonumber") or i
+        try:
+            index_num = int(index)
+        except (TypeError, ValueError):
+            index_num = i
+        tracks.append(
+            Track(
+                title=title,
+                url=str(url),
+                video_id=video_id,
+                playlist_title=str(playlist_title) if is_playlist and playlist_title else (
+                    "Playlist" if is_playlist else ""
+                ),
+                playlist_index=index_num if is_playlist else None,
+            )
+        )
+    return tracks
+
+
+def parse_progress_line(line: str) -> ProgressUpdate:
+    update = ProgressUpdate()
+    text = line.strip()
+    if not text:
+        return update
+
+    if text.startswith("HRVATKO_FILE:"):
+        update.finished_path = text.split(":", 1)[1].strip()
+        return update
+
+    if ALREADY_RE.search(text):
+        update.already_done = True
+        update.percent = 100.0
+        return update
+
+    dest = DEST_RE.search(text)
+    if dest:
+        update.destination = dest.group("path").strip()
+
+    fmt = FORMAT_RE.search(text)
+    if fmt:
+        update.quality = fmt.group("fmt").strip()
+
+    if text.startswith("[ExtractAudio]") or text.startswith("[ffmpeg]") or "Merger" in text:
+        update.converting = True
+
+    progress = PROGRESS_RE.search(text)
+    if progress:
+        try:
+            update.percent = float(progress.group("pct"))
+        except (TypeError, ValueError):
+            update.percent = None
+        speed = (progress.group("speed") or "").strip()
+        eta = (progress.group("eta") or "").strip()
+        if speed and speed.lower() != "unknown":
+            update.speed = speed.replace("Unknown B/s", "").strip()
+        if eta and eta.lower() != "unknown":
+            update.eta = eta
+
+    if text.startswith("ERROR:"):
+        update.error_line = text
+    return update
+
+
+def looks_like_thumbnail_failure(output: str) -> bool:
+    lowered = output.lower()
+    return "thumbnail" in lowered and ("error" in lowered or "unable" in lowered or "failed" in lowered)
+
+
+def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path | None:
+    if hinted:
+        path = Path(hinted)
+        if path.is_file():
+            return path
+    search_root = output_dir
+    if track.is_playlist_track:
+        search_root = output_dir / sanitize_folder_name(track.playlist_title)
+    if not search_root.exists():
+        return None
+    stem_hint = track.title
+    candidates = sorted(search_root.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    audio_exts = {".mp3", ".m4a", ".opus", ".webm", ".flac", ".ogg", ".wav", ".aac"}
+    for path in candidates:
+        if path.suffix.lower() in audio_exts and stem_hint[:20].lower() in path.stem.lower():
+            return path
+    return None
+
+
+def run_expand(command: list[str], timeout: int = 180) -> subprocess.CompletedProcess[str]:
+    kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return subprocess.run(command, **kwargs)
+
+
+def _looks_like_playlist(url: str) -> bool:
+    lowered = url.lower()
+    return "list=" in lowered or "/playlist" in lowered or "/sets/" in lowered

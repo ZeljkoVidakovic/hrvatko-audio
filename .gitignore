@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+*.spec.bak
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# PyInstaller
+*.manifest
+*.exe
+warn-*.txt
+xref-*.html
+SHA256SUMS.txt
+
+# Downloaded audio
+*.mp3
+*.m4a
+*.opus
+*.webm
+*.flac
+*.ogg
+*.wav
+*.aac
+*.wma
+*.part
+*.ytdl
+*.temp
+*.tmp
+downloads/
+downloaded.txt
+**/downloaded.txt
+
+# Local user config
+config.json
+.hrvatko-config.json
+hrvatko_config.json
+*.local.json
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Next.js web app
+web/node_modules/
+web/.next/
+web/out/
+
