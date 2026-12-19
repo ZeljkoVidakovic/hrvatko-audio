@@ -9,6 +9,13 @@ from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
 from hrvatko.ytdlp import _looks_like_playlist, sanitize_folder_name
 
 SINGLES_ID = "singles"
+VIDEO_SINGLES_ID = "video-singles"
+ANYWHERE_SINGLES_ID = "anywhere-singles"
+MODE_SINGLES = {
+    "music": SINGLES_ID,
+    "video": VIDEO_SINGLES_ID,
+    "anywhere": ANYWHERE_SINGLES_ID,
+}
 REMAINING_STATUSES = {TrackStatus.QUEUED, *ACTIVE_STATUSES}
 
 

@@ -3,7 +3,10 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export type AudioFormat = "mp3" | "original" | "flac";
+export type VideoQuality = "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
+export type DownloadMode = "music" | "video" | "anywhere";
 export type CookieBrowser = "none" | "chrome" | "edge" | "firefox";
+export type MediaKind = "audio" | "video";
 
 export type Track = {
   id: string;
@@ -21,6 +24,11 @@ export type Track = {
   fileName: string;
   filePath: string;
   tabId: string;
+  mediaKind: MediaKind;
+  videoQuality: VideoQuality;
+  duration: string;
+  resolution: string;
+  source: string;
 };
 
 export const FORMAT_LABELS: Record<AudioFormat, string> = {
@@ -28,6 +36,37 @@ export const FORMAT_LABELS: Record<AudioFormat, string> = {
   original: "Original best audio",
   flac: "FLAC",
 };
+
+export const VIDEO_QUALITIES: VideoQuality[] = ["best", "2160", "1440", "1080", "720", "480", "360"];
+
+export const VIDEO_QUALITY_LABELS: Record<VideoQuality, string> = {
+  best: "Best available (MP4)",
+  "2160": "2160p (4K)",
+  "1440": "1440p",
+  "1080": "1080p",
+  "720": "720p",
+  "480": "480p",
+  "360": "360p",
+};
+
+export function videoFormatSelector(quality: VideoQuality, attempt = 0): string {
+  const height = quality === "best" ? null : Number(quality);
+  const cap = height ? `[height<=${height}]` : "";
+  if (attempt <= 0) {
+    return `bestvideo${cap}[ext=mp4]+bestaudio[ext=m4a]/bestvideo${cap}+bestaudio/best${cap}[ext=mp4]/best${cap}/best`;
+  }
+  if (attempt === 1) {
+    return `bestvideo${cap}+bestaudio/best${cap}/best`;
+  }
+  return `best${cap}/best`;
+}
+
+export function qualityLabel(mediaKind: MediaKind, formatKey: string): string {
+  if (mediaKind === "video") {
+    return VIDEO_QUALITY_LABELS[(formatKey as VideoQuality) || "best"] || VIDEO_QUALITY_LABELS.best;
+  }
+  return FORMAT_LABELS[(formatKey as AudioFormat) || "mp3"] || "";
+}
 
 const FALLBACKS = [
   { format: "bestaudio/best", extractorArgs: null },
@@ -95,8 +134,21 @@ export function downloadArgs(options: {
   useArchive: boolean;
   attempt: number;
   embedThumbnail: boolean;
+  mediaKind?: MediaKind;
+  videoQuality?: VideoQuality;
 }): string[] {
+  const video = (options.mediaKind || options.track.mediaKind) === "video";
   const spec = FALLBACKS[Math.min(options.attempt, FALLBACKS.length - 1)];
+  const formatSelector = video
+    ? videoFormatSelector(options.videoQuality || options.track.videoQuality || "best", options.attempt)
+    : spec.format;
+  const extractorArgs = video
+    ? options.attempt <= 0
+      ? null
+      : options.attempt === 1
+        ? "youtube:player_client=default,web,android"
+        : "youtube:player_client=android,web"
+    : spec.extractorArgs;
   const args = [
     "--newline",
     "--no-colors",
@@ -110,7 +162,7 @@ export function downloadArgs(options: {
     "3",
     ...jsRuntimeArgs(),
     "-f",
-    spec.format,
+    formatSelector,
     "-o",
     outputTemplate(options.track),
     "-P",
@@ -123,19 +175,24 @@ export function downloadArgs(options: {
     "--no-simulate",
     ...cookieArgs(options.browser, options.cookiesFile || ""),
   ];
+  if (video) {
+    args.push("--merge-output-format", "mp4");
+  }
   if (options.embedThumbnail) {
     args.push("--embed-thumbnail", "--convert-thumbnails", "jpg");
   }
-  if (spec.extractorArgs) {
-    args.push("--extractor-args", spec.extractorArgs);
+  if (extractorArgs) {
+    args.push("--extractor-args", extractorArgs);
   }
   if (options.useArchive) {
     args.push("--download-archive", join(options.outputDir, "downloaded.txt"));
   }
-  if (options.format === "mp3") {
-    args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
-  } else if (options.format === "flac") {
-    args.push("-x", "--audio-format", "flac", "--audio-quality", "0");
+  if (!video) {
+    if (options.format === "mp3") {
+      args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
+    } else if (options.format === "flac") {
+      args.push("-x", "--audio-format", "flac", "--audio-quality", "0");
+    }
   }
   args.push(options.track.url);
   return args;
@@ -192,6 +249,11 @@ export function tracksFromDump(stdout: string, sourceUrl: string): Track[] {
       fileName: "",
       filePath: "",
       tabId: "",
+      mediaKind: "audio",
+      videoQuality: "best",
+      duration: "",
+      resolution: "",
+      source: "",
     };
   });
 }

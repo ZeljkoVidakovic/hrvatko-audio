@@ -6,16 +6,19 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 
 ## Features
 
+- Three main modes: Music / Glazba, Video, and Video from anywhere / Video s bilo koje stranice
 - Multi-line URL box, a permanent Singles / Pojedinačno tab, and a separate tab for each playlist
 - Parallel playlist and single-song queues, with a global concurrent-download limit
 - YouTube sign-in through a dedicated Edge or Chrome profile. The desktop app exports cookies through the browser DevTools protocol into `cookies.txt`, because Windows Chrome and Edge lock and encrypt their cookie database. The web app uses a per-visitor `cookies.txt` upload instead of a server-side browser.
 - Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
 - Remove a track with the row `×`, or on the desktop with Delete, right-click, or Remove Selected. Removing a download cancels that track and frees its slot
 - Check for Updates against the GitHub release, and download the Windows `.exe`
-- Donate / Support opens a Croatian HUB3A PDF417 barcode and copyable payment details. Click the barcode to enlarge it for mobile scanning
+- Donate / Support shows copyable IBAN payment details and the contact email
 - English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
 - Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC
+- Video Quality selector for MP4 downloads: Best available, 2160p, 1440p, 1080p, 720p, 480p, and 360p
+- Video from anywhere scans a video URL or webpage, then queues one video or opens a picker when several are found
 - Quality fallback chain (up to 3 attempts per song):
   1. `bestaudio/best`
   2. `bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best` with `--extractor-args "youtube:player_client=default,web,android"`
@@ -25,7 +28,7 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 - Download archive (`downloaded.txt`) so re-running a playlist skips finished songs
 - Metadata and thumbnail embedding, without failing the track if the thumbnail cannot be embedded
 - Playlist tracks saved in a subfolder named after the playlist as `001 - Title.ext`
-- Dark live status table, overall progress, pause/stop, retry failed, and a collapsible yt-dlp log
+- Dark live status table, overall progress, pause/stop, retry failed, and a live yt-dlp log that stays hidden until you open it
 - Startup check for yt-dlp and ffmpeg, with optional paths in Settings
 
 ## Requirements

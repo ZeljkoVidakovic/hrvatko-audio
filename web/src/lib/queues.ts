@@ -10,6 +10,12 @@ export function tabCounts(tracks: TabTrack[]): { remaining: number; total: numbe
   };
 }
 
+export const MODE_SINGLES = {
+  music: "singles",
+  video: "video-singles",
+  anywhere: "anywhere-singles",
+} as const;
+
 export function tabTitle(kind: "singles" | "playlist", name: string, tracks: TabTrack[], singlesLabel: string): string {
   const label = kind === "singles" ? singlesLabel : name || "Playlist";
   const counts = tabCounts(tracks);

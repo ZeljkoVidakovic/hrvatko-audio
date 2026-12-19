@@ -1,4 +1,4 @@
-"""Main window: multi-queue tabs, YouTube sign-in badge, and live log."""
+"""Main window: music/video modes, multi-queue tabs, and live log."""
 
 from __future__ import annotations
 
@@ -29,10 +29,12 @@ from PySide6.QtWidgets import (
 from hrvatko import __app_name__, __version__
 from hrvatko.binaries import check_binaries
 from hrvatko.config import load_config, save_config
+from hrvatko.discover import DiscoveredVideo, discovery_action
 from hrvatko.errors import classify_error, short_status
 from hrvatko.i18n import set_language, t
 from hrvatko.models import Track, TrackStatus
 from hrvatko.queues import (
+    MODE_SINGLES,
     SINGLES_ID,
     delete_playlist_folder,
     playlist_key,
@@ -47,12 +49,21 @@ from hrvatko.ui.loading_overlay import LoadingOverlay
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.tab_bar import StatusTabBar
+from hrvatko.ui.video_picker import VideoPickerDialog
 from hrvatko.updates import EXE_URL, NOTES_URL
-from hrvatko.workers import DownloadManager, ExpandWorker, ReleaseCheckWorker, SlotPool, UpdateWorker
+from hrvatko.workers import (
+    DiscoverWorker,
+    DownloadManager,
+    ExpandWorker,
+    ReleaseCheckWorker,
+    SlotPool,
+    UpdateWorker,
+)
 from hrvatko.youtube_auth import cookie_spec, signed_in
-from hrvatko.ytdlp import DownloadOptions, parse_urls
+from hrvatko.ytdlp import VIDEO_QUALITIES, DownloadOptions, parse_urls
 
 _HEADLESS_PLATFORMS = {"offscreen", "minimal", "minimalegl"}
+MODES = ("music", "video", "anywhere")
 
 
 def ui_is_headless() -> bool:
@@ -74,10 +85,20 @@ class MainWindow(QMainWindow):
         self.pages: dict[str, QueuePage] = {}
         self.managers: dict[str, DownloadManager] = {}
         self.playlist_ids: dict[str, str] = {}
+        self.mode_queue_tabs: dict[str, QTabWidget] = {}
+        self.mode_tab_bars: dict[str, StatusTabBar] = {}
+        self.mode_url_boxes: dict[str, QPlainTextEdit] = {}
+        self.mode_paste_labels: dict[str, QLabel] = {}
+        self.mode_add_btns: dict[str, QPushButton] = {}
+        self.mode_quality_combos: dict[str, QComboBox] = {}
+        self.mode_quality_labels: dict[str, QLabel] = {}
         self.expand_worker: ExpandWorker | None = None
+        self.discover_worker: DiscoverWorker | None = None
         self._pending_inserts = 0
         self._expand_finished = False
         self._expand_added = 0
+        self._active_mode = "music"
+        self._pending_discoveries: list[tuple[str, list[DiscoveredVideo]]] = []
         self.update_worker: UpdateWorker | None = None
         self.release_worker: ReleaseCheckWorker | None = None
         self._release_manual = False
@@ -88,9 +109,15 @@ class MainWindow(QMainWindow):
         )
 
         self.setWindowTitle(__app_name__)
+        icon = QIcon()
         icon_path = app_icon_file()
+        logo_path = app_logo_file()
         if icon_path.is_file():
-            self.setWindowIcon(QIcon(str(icon_path)))
+            icon.addFile(str(icon_path))
+        if logo_path.is_file():
+            icon.addFile(str(logo_path))
+        if not icon.isNull():
+            self.setWindowIcon(icon)
         self.resize(
             int(self.config.get("window_width", 1280)),
             int(self.config.get("window_height", 820)),
@@ -169,24 +196,9 @@ class MainWindow(QMainWindow):
         banner_layout.addWidget(self.banner_settings)
         layout.addWidget(self.banner)
 
-        input_card = QFrame()
-        input_card.setObjectName("card")
-        input_layout = QVBoxLayout(input_card)
-        self.paste_label = QLabel()
-        input_layout.addWidget(self.paste_label)
-        self.url_box = QPlainTextEdit()
-        self.url_box.setFixedHeight(92)
-        input_layout.addWidget(self.url_box)
-
-        url_row = QHBoxLayout()
-        self.add_btn = QPushButton()
-        self.add_btn.setObjectName("primaryButton")
-        self.resolve_label = QLabel("")
-        self.resolve_label.setObjectName("mutedLabel")
-        url_row.addWidget(self.add_btn)
-        url_row.addWidget(self.resolve_label, 1)
-        input_layout.addLayout(url_row)
-
+        shared = QFrame()
+        shared.setObjectName("card")
+        shared_layout = QVBoxLayout(shared)
         folder_row = QHBoxLayout()
         self.folder_label = QLabel()
         folder_row.addWidget(self.folder_label)
@@ -194,29 +206,30 @@ class MainWindow(QMainWindow):
         self.browse_btn = QPushButton()
         folder_row.addWidget(self.folder_edit, 1)
         folder_row.addWidget(self.browse_btn)
-        input_layout.addLayout(folder_row)
-
+        shared_layout.addLayout(folder_row)
         options = QHBoxLayout()
-        self.format_label = QLabel()
-        options.addWidget(self.format_label)
-        self.format_combo = QComboBox()
-        options.addWidget(self.format_combo)
         self.archive_check = QCheckBox()
         options.addWidget(self.archive_check)
         options.addStretch(1)
         self.update_btn = QPushButton()
         options.addWidget(self.update_btn)
-        input_layout.addLayout(options)
-        layout.addWidget(input_card)
+        shared_layout.addLayout(options)
+        layout.addWidget(shared)
 
-        self.tabs = QTabWidget()
-        self.tab_bar = StatusTabBar()
-        self.tabs.setTabBar(self.tab_bar)
-        self.tabs.setTabsClosable(False)
-        self.tabs.setDocumentMode(True)
-        self.tab_bar.close_requested.connect(self._close_tab)
-        layout.addWidget(self.tabs, 1)
-        self._add_page(SINGLES_ID, "singles", t("singles"))
+        self.mode_tabs = QTabWidget()
+        self.mode_tabs.setObjectName("modeTabs")
+        self.mode_tabs.setDocumentMode(True)
+        for mode in MODES:
+            self.mode_tabs.addTab(self._build_mode_panel(mode), "")
+        layout.addWidget(self.mode_tabs, 1)
+
+        self.url_box = self.mode_url_boxes["music"]
+        self.add_btn = self.mode_add_btns["music"]
+        self.paste_label = self.mode_paste_labels["music"]
+        self.format_combo = self.mode_quality_combos["music"]
+        self.format_label = self.mode_quality_labels["music"]
+        self.tabs = self.mode_queue_tabs["music"]
+        self.tab_bar = self.mode_tab_bars["music"]
 
         log_wrap = QWidget()
         log_layout = QVBoxLayout(log_wrap)
@@ -234,7 +247,8 @@ class MainWindow(QMainWindow):
         self.log_view.setFixedHeight(140)
         log_layout.addWidget(self.log_view)
         layout.addWidget(log_wrap)
-        self._log_visible = True
+        self._log_visible = False
+        self.log_view.setVisible(False)
         self.overlay = LoadingOverlay(self)
         self.overlay.hide()
 
@@ -242,8 +256,64 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+O"), self, self._browse_folder)
         self.retranslate()
 
+    def _build_mode_panel(self, mode: str) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 8, 0, 0)
+
+        input_card = QFrame()
+        input_card.setObjectName("card")
+        input_layout = QVBoxLayout(input_card)
+        paste_label = QLabel()
+        input_layout.addWidget(paste_label)
+        url_box = QPlainTextEdit()
+        url_box.setFixedHeight(92)
+        input_layout.addWidget(url_box)
+
+        url_row = QHBoxLayout()
+        add_btn = QPushButton()
+        add_btn.setObjectName("primaryButton")
+        url_row.addWidget(add_btn)
+        if mode == "music":
+            self.resolve_label = QLabel("")
+            self.resolve_label.setObjectName("mutedLabel")
+            url_row.addWidget(self.resolve_label, 1)
+        else:
+            url_row.addStretch(1)
+        input_layout.addLayout(url_row)
+
+        quality_row = QHBoxLayout()
+        quality_label = QLabel()
+        quality_combo = QComboBox()
+        quality_row.addWidget(quality_label)
+        quality_row.addWidget(quality_combo)
+        quality_row.addStretch(1)
+        input_layout.addLayout(quality_row)
+        layout.addWidget(input_card)
+
+        tabs = QTabWidget()
+        tab_bar = StatusTabBar()
+        tabs.setTabBar(tab_bar)
+        tabs.setTabsClosable(False)
+        tabs.setDocumentMode(True)
+        tab_bar.close_requested.connect(lambda index, current=mode: self._close_tab(index, current))
+        layout.addWidget(tabs, 1)
+
+        self.mode_url_boxes[mode] = url_box
+        self.mode_paste_labels[mode] = paste_label
+        self.mode_add_btns[mode] = add_btn
+        self.mode_quality_combos[mode] = quality_combo
+        self.mode_quality_labels[mode] = quality_label
+        self.mode_queue_tabs[mode] = tabs
+        self.mode_tab_bars[mode] = tab_bar
+        add_btn.clicked.connect(lambda _checked=False, current=mode: self._add_to_queue(current))
+        quality_combo.currentIndexChanged.connect(self._on_format_changed)
+
+        singles_id = MODE_SINGLES[mode]
+        self._add_page(singles_id, "singles", t("singles"), mode)
+        return panel
+
     def _connect(self) -> None:
-        self.add_btn.clicked.connect(self._add_to_queue)
         self.browse_btn.clicked.connect(self._browse_folder)
         self.settings_btn.clicked.connect(lambda: self._open_settings(0))
         self.banner_settings.clicked.connect(lambda: self._open_settings(0))
@@ -254,8 +324,14 @@ class MainWindow(QMainWindow):
         self.update_btn.clicked.connect(self._update_ytdlp)
         self.log_toggle.clicked.connect(self._toggle_log)
         self.folder_edit.editingFinished.connect(self._persist_from_controls)
-        self.format_combo.currentIndexChanged.connect(self._on_format_changed)
         self.archive_check.toggled.connect(self._persist_from_controls)
+        self.mode_tabs.currentChanged.connect(self._on_mode_changed)
+
+    def current_mode(self) -> str:
+        index = self.mode_tabs.currentIndex()
+        if 0 <= index < len(MODES):
+            return MODES[index]
+        return "music"
 
     def retranslate(self) -> None:
         self.subtitle.setText(t("app_subtitle"))
@@ -264,22 +340,24 @@ class MainWindow(QMainWindow):
         self.download_app_btn.setText(t("download_desktop"))
         self.donate_btn.setText(t("donate"))
         self.banner_settings.setText(t("open_settings"))
-        self.paste_label.setText(t("paste_urls"))
-        self.url_box.setPlaceholderText(t("url_placeholder"))
-        self.add_btn.setText(t("add_to_queue"))
+        self.mode_tabs.setTabText(0, t("mode_music"))
+        self.mode_tabs.setTabText(1, t("mode_video"))
+        self.mode_tabs.setTabText(2, t("mode_anywhere"))
+        self.mode_paste_labels["music"].setText(t("paste_urls"))
+        self.mode_paste_labels["video"].setText(t("paste_video"))
+        self.mode_paste_labels["anywhere"].setText(t("paste_anywhere"))
+        self.mode_url_boxes["music"].setPlaceholderText(t("url_placeholder"))
+        self.mode_url_boxes["video"].setPlaceholderText(t("url_placeholder"))
+        self.mode_url_boxes["anywhere"].setPlaceholderText(t("url_placeholder_anywhere"))
+        self.mode_add_btns["music"].setText(t("add_to_queue"))
+        self.mode_add_btns["video"].setText(t("add_to_queue"))
+        self.mode_add_btns["anywhere"].setText(t("find_videos"))
         self.folder_label.setText(t("output_folder"))
         self.browse_btn.setText(t("browse"))
-        self.format_label.setText(t("format"))
-        current = self.format_combo.currentData()
-        self.format_combo.blockSignals(True)
-        self.format_combo.clear()
-        self.format_combo.addItem(t("format_mp3"), "mp3")
-        self.format_combo.addItem(t("format_original"), "original")
-        self.format_combo.addItem(t("format_flac"), "flac")
-        if current:
-            self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(current)))
-        self.format_combo.blockSignals(False)
-        self.archive_check.setText(t("skip_archive"))
+        self._fill_quality_combo("music", audio=True)
+        self._fill_quality_combo("video", audio=False)
+        self._fill_quality_combo("anywhere", audio=False)
+        self.archive_check.setText(t("skip_archive_video") if self.current_mode() != "music" else t("skip_archive"))
         self.update_btn.setText(t("update_ytdlp"))
         self.log_label.setText(t("live_log"))
         self.log_toggle.setText(t("hide_log") if self._log_visible else t("show_log"))
@@ -292,13 +370,40 @@ class MainWindow(QMainWindow):
         self._refresh_youtube_badge()
         self._refresh_binary_banner()
 
+    def _fill_quality_combo(self, mode: str, audio: bool) -> None:
+        combo = self.mode_quality_combos[mode]
+        label = self.mode_quality_labels[mode]
+        current = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        if audio:
+            label.setText(t("format"))
+            combo.addItem(t("format_mp3"), "mp3")
+            combo.addItem(t("format_original"), "original")
+            combo.addItem(t("format_flac"), "flac")
+        else:
+            label.setText(t("video_quality"))
+            for key in VIDEO_QUALITIES:
+                combo.addItem(t(f"quality_{key}"), key)
+        if current:
+            combo.setCurrentIndex(max(0, combo.findData(current)))
+        combo.blockSignals(False)
+
     def _apply_config_to_controls(self) -> None:
         self.folder_edit.setText(self.config.get("download_dir", ""))
         fmt = self.config.get("format", "mp3")
-        self.format_combo.setCurrentIndex(max(0, self.format_combo.findData(fmt)))
+        quality = self.config.get("video_quality", "best")
+        self.mode_quality_combos["music"].setCurrentIndex(max(0, self.mode_quality_combos["music"].findData(fmt)))
+        self.mode_quality_combos["video"].setCurrentIndex(max(0, self.mode_quality_combos["video"].findData(quality)))
+        self.mode_quality_combos["anywhere"].setCurrentIndex(
+            max(0, self.mode_quality_combos["anywhere"].findData(quality))
+        )
         self.archive_check.setChecked(bool(self.config.get("use_archive", True)))
+        mode = str(self.config.get("mode", "music"))
+        if mode in MODES:
+            self.mode_tabs.setCurrentIndex(MODES.index(mode))
         for page in self.pages.values():
-            page.format_key = fmt
+            page.format_key = fmt if page.media_kind == "audio" else quality
 
     def _startup_binary_check(self) -> None:
         self.binaries = check_binaries(
@@ -337,9 +442,14 @@ class MainWindow(QMainWindow):
         else:
             self.youtube_btn.setText(t("youtube_signed_out"))
 
-    def _add_page(self, queue_id: str, kind: str, name: str) -> QueuePage:
+    def _add_page(self, queue_id: str, kind: str, name: str, mode: str = "music") -> QueuePage:
         page = QueuePage(queue_id, kind, name, self)
-        page.format_key = self.format_combo.currentData() if hasattr(self, "format_combo") else "mp3"
+        page.mode = mode
+        page.media_kind = "audio" if mode == "music" else "video"
+        combo = self.mode_quality_combos.get(mode)
+        page.format_key = combo.currentData() if combo is not None and combo.currentData() else (
+            "mp3" if mode == "music" else "best"
+        )
         page.start_requested.connect(self._start_tab)
         page.pause_requested.connect(self._pause_tab)
         page.stop_requested.connect(self._stop_tab)
@@ -356,40 +466,59 @@ class MainWindow(QMainWindow):
         manager.slot_freed.connect(self._pump_all)
         self.pages[queue_id] = page
         self.managers[queue_id] = manager
-        self.tabs.addTab(page, tab_title(kind, name, page.tracks, t("singles")))
+        tabs = self.mode_queue_tabs[mode]
+        tabs.addTab(page, tab_title(kind, name, page.tracks, t("singles")))
         self._refresh_tab_state(queue_id)
         return page
 
-    def _page_for_url(self, url: str, tracks: list[Track]) -> QueuePage:
+    def _page_for_url(self, url: str, tracks: list[Track], mode: str) -> QueuePage:
         if route_kind(url, tracks) == "singles":
-            return self.pages[SINGLES_ID]
+            return self.pages[MODE_SINGLES[mode]]
         title = next((track.playlist_title for track in tracks if track.playlist_title), "") or t("playlist_fallback")
-        key = playlist_key(title)
+        key = playlist_key(title) if mode == "music" else f"{mode}:{playlist_key(title)}"
         existing = self.playlist_ids.get(key)
         if existing and existing in self.pages:
             return self.pages[existing]
         queue_id = uuid4().hex
         self.playlist_ids[key] = queue_id
-        page = self._add_page(queue_id, "playlist", title)
-        self.tabs.setCurrentWidget(page)
+        page = self._add_page(queue_id, "playlist", title, mode)
+        self.mode_queue_tabs[mode].setCurrentWidget(page)
         return page
 
-    def _add_to_queue(self) -> None:
-        if self.expand_worker and self.expand_worker.isRunning():
+    def _add_to_queue(self, mode: str | None = None) -> None:
+        mode = mode or self.current_mode()
+        self._active_mode = mode
+        if (self.expand_worker and self.expand_worker.isRunning()) or (
+            self.discover_worker and self.discover_worker.isRunning()
+        ):
             return
-        urls = parse_urls(self.url_box.toPlainText())
+        youtube_only = mode in {"music", "video"}
+        urls = parse_urls(self.mode_url_boxes[mode].toPlainText(), youtube_only=youtube_only)
         if not urls:
-            QMessageBox.information(self, __app_name__, t("need_urls"))
+            message = t("need_youtube_urls") if youtube_only else t("need_page_urls")
+            QMessageBox.information(self, __app_name__, message)
             return
         if not self.binaries.ytdlp:
             QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
             return
         browser, cookies_file = cookie_spec(self.config)
-        self.add_btn.setEnabled(False)
-        self.resolve_label.setText(t("checking_playlist"))
+        self.mode_add_btns[mode].setEnabled(False)
+        if hasattr(self, "resolve_label"):
+            self.resolve_label.setText(t("searching_videos") if mode == "anywhere" else t("checking_playlist"))
         self._pending_inserts = 0
         self._expand_finished = False
         self._expand_added = 0
+        self._pending_discoveries = []
+        if mode == "anywhere":
+            self.overlay.show_searching()
+            worker = DiscoverWorker(urls, self.binaries.ytdlp, browser, cookies_file, self)
+            worker.log.connect(self._append_log)
+            worker.url_videos.connect(self._on_url_videos)
+            worker.url_failed.connect(self._on_discover_failed)
+            worker.finished_ok.connect(self._on_expand_finished)
+            self.discover_worker = worker
+            worker.start()
+            return
         self.overlay.show_checking()
         worker = ExpandWorker(urls, self.binaries.ytdlp, browser, cookies_file, self)
         worker.log.connect(self._append_log)
@@ -399,9 +528,17 @@ class MainWindow(QMainWindow):
         self.expand_worker = worker
         worker.start()
 
+    def _tag_tracks(self, tracks: list[Track], mode: str) -> list[Track]:
+        quality = str(self.mode_quality_combos[mode].currentData() or ("mp3" if mode == "music" else "best"))
+        for track in tracks:
+            track.media_kind = "audio" if mode == "music" else "video"
+            if mode != "music":
+                track.video_quality = quality
+        return tracks
+
     def _on_url_tracks(self, url: str, tracks: object) -> None:
-        items = list(tracks) if isinstance(tracks, list) else []
-        page = self._page_for_url(url, items)
+        items = self._tag_tracks(list(tracks) if isinstance(tracks, list) else [], self._active_mode)
+        page = self._page_for_url(url, items, self._active_mode)
         self._pending_inserts += 1
         if self.overlay.isVisible():
             self.overlay.show_adding(0, len(items))
@@ -409,7 +546,8 @@ class MainWindow(QMainWindow):
         def _progress(done: int, total: int) -> None:
             if self.overlay.isVisible():
                 self.overlay.show_adding(done, total)
-            self.resolve_label.setText(t("adding_tracks", done=done, total=total))
+            if hasattr(self, "resolve_label"):
+                self.resolve_label.setText(t("adding_tracks", done=done, total=total))
 
         def _done() -> None:
             self._refresh_tab_titles()
@@ -419,13 +557,29 @@ class MainWindow(QMainWindow):
 
         page.add_tracks(items, on_progress=_progress, on_done=_done)
 
+    def _on_url_videos(self, url: str, videos: object) -> None:
+        items = list(videos) if isinstance(videos, list) else []
+        self._pending_discoveries.append((url, items))
+
+    def _on_discover_failed(self, url: str, error: str) -> None:
+        self._append_log(f"{url}: {error}")
+        if not ui_is_headless() and self.isVisible():
+            QMessageBox.information(self, __app_name__, t("no_videos_found"))
+
     def _on_url_failed(self, url: str, error: str) -> None:
         label = short_status(error)
         shown = error
         if classify_error(error) == "auth" and not signed_in(self.config):
             shown = f"{error} — {t('signin_hint')}"
-        track = Track(title=url, url=url, status=TrackStatus.FAILED, error=shown, fail_label=label)
-        page = self.pages[SINGLES_ID]
+        track = Track(
+            title=url,
+            url=url,
+            status=TrackStatus.FAILED,
+            error=shown,
+            fail_label=label,
+            media_kind="audio" if self._active_mode == "music" else "video",
+        )
+        page = self.pages[MODE_SINGLES[self._active_mode]]
         page.add_track(track)
         self._refresh_tab_titles()
         self._refresh_tab_state(page.queue_id)
@@ -433,16 +587,76 @@ class MainWindow(QMainWindow):
     def _on_expand_finished(self, added: int) -> None:
         self._expand_finished = True
         self._expand_added = added
+        if self._active_mode == "anywhere":
+            self._finish_discovery()
+            return
         self._finish_expand_if_ready()
+
+    def _finish_discovery(self) -> None:
+        mode = "anywhere"
+        quality = str(self.mode_quality_combos[mode].currentData() or "best")
+        added = 0
+        collected: list[DiscoveredVideo] = []
+        source_url = ""
+        for url, videos in self._pending_discoveries:
+            source_url = url
+            collected.extend(videos)
+        action = discovery_action(collected)
+        self.overlay.hide()
+        if action == "none":
+            if not ui_is_headless() and self.isVisible():
+                QMessageBox.information(self, __app_name__, t("no_videos_found"))
+            else:
+                self._append_log(t("no_videos_found"))
+        elif action == "single":
+            added = self._queue_discovered(source_url or collected[0].url, collected, quality)
+        else:
+            dialog = VideoPickerDialog(collected, quality, self)
+            if dialog.exec() == VideoPickerDialog.DialogCode.Accepted:
+                chosen = dialog.selected_videos()
+                quality = dialog.selected_quality()
+                added = self._queue_discovered(source_url or (chosen[0].url if chosen else ""), chosen, quality)
+        self._pending_discoveries = []
+        self._expand_added = added
+        self._finish_expand_if_ready()
+
+    def _queue_discovered(self, source_url: str, videos: list[DiscoveredVideo], quality: str) -> int:
+        tracks: list[Track] = []
+        playlist = len(videos) > 1 and any(video.playlist_title for video in videos)
+        for index, video in enumerate(videos, start=1):
+            tracks.append(
+                Track(
+                    title=video.title,
+                    url=video.url,
+                    video_id=video.video_id,
+                    playlist_title=video.playlist_title if playlist else "",
+                    playlist_index=(video.playlist_index or index) if playlist else None,
+                    media_kind="video",
+                    video_quality=quality,
+                    duration=video.duration,
+                    resolution=video.resolution,
+                    source=video.source,
+                    quality="",
+                )
+            )
+        if not tracks:
+            return 0
+        page = self._page_for_url(source_url, tracks, "anywhere")
+        page.add_tracks(tracks)
+        self._refresh_tab_titles()
+        self._refresh_tab_state(page.queue_id)
+        return len(tracks)
 
     def _finish_expand_if_ready(self) -> None:
         if not self._expand_finished or self._pending_inserts:
             return
         added = self._expand_added
-        self.add_btn.setEnabled(True)
-        self.resolve_label.setText(t("added_tracks", count=added))
+        mode = self._active_mode
+        self.mode_add_btns[mode].setEnabled(True)
+        if hasattr(self, "resolve_label"):
+            self.resolve_label.setText(t("added_tracks", count=added))
         if added:
-            self.url_box.clear()
+            self.mode_url_boxes[mode].clear()
         self.overlay.hide()
         self._refresh_tab_titles()
 
@@ -486,17 +700,20 @@ class MainWindow(QMainWindow):
         for queue_id in self.pages:
             self._refresh_tab_state(queue_id)
 
-    def _download_options(self, output: Path) -> DownloadOptions:
+    def _download_options(self, output: Path, page: QueuePage) -> DownloadOptions:
         browser, cookies_file = cookie_spec(self.config)
+        mode = getattr(page, "mode", "music")
         return DownloadOptions(
             ytdlp=self.binaries.ytdlp or "",
             ffmpeg=self.binaries.ffmpeg or "",
             output_dir=output,
-            audio_format=self.format_combo.currentData(),
+            audio_format=str(self.mode_quality_combos["music"].currentData() or "mp3"),
             cookies_browser=browser,
             cookies_file=cookies_file,
             signed_in=signed_in(self.config),
             use_archive=self.archive_check.isChecked(),
+            media_kind="audio" if mode == "music" else "video",
+            video_quality=str(self.mode_quality_combos.get(mode, self.mode_quality_combos["video"]).currentData() or "best"),
         )
 
     def _ready_folder(self) -> Path | None:
@@ -533,7 +750,7 @@ class MainWindow(QMainWindow):
         if output is None:
             return
         self.pool.set_limit(int(self.config.get("concurrency", 2)))
-        manager.configure(self._download_options(output), float(self.config.get("delay_seconds", 2.5)))
+        manager.configure(self._download_options(output, page), float(self.config.get("delay_seconds", 2.5)))
         page.set_busy(True)
         manager.start(page.tracks)
         self._refresh_tab_state(queue_id)
@@ -602,8 +819,9 @@ class MainWindow(QMainWindow):
         self._refresh_tab_titles()
         self._refresh_tab_state(queue_id)
 
-    def _close_tab(self, index: int) -> None:
-        page = self.tabs.widget(index)
+    def _close_tab(self, index: int, mode: str = "music") -> None:
+        tabs = self.mode_queue_tabs.get(mode, self.tabs)
+        page = tabs.widget(index)
         if not isinstance(page, QueuePage) or page.kind == "singles":
             return
         manager = self.managers.get(page.queue_id)
@@ -629,7 +847,7 @@ class MainWindow(QMainWindow):
                 delete_playlist_folder(output, page.name)
             except OSError as exc:
                 QMessageBox.warning(self, __app_name__, str(exc))
-        self.tabs.removeTab(index)
+        tabs.removeTab(index)
         self.pages.pop(page.queue_id, None)
         self.managers.pop(page.queue_id, None)
         for key, value in list(self.playlist_ids.items()):
@@ -648,20 +866,26 @@ class MainWindow(QMainWindow):
         time.sleep(0.4)
 
     def _refresh_tab_titles(self) -> None:
-        for index in range(self.tabs.count()):
-            page = self.tabs.widget(index)
-            if isinstance(page, QueuePage):
-                self.tabs.setTabText(
-                    index,
-                    tab_title(page.kind, page.name, page.tracks, t("singles")),
-                )
+        for mode, tabs in self.mode_queue_tabs.items():
+            for index in range(tabs.count()):
+                page = tabs.widget(index)
+                if isinstance(page, QueuePage):
+                    tabs.setTabText(
+                        index,
+                        tab_title(page.kind, page.name, page.tracks, t("singles")),
+                    )
 
     def _refresh_tab_state(self, queue_id: str) -> None:
         page = self.pages.get(queue_id)
         manager = self.managers.get(queue_id)
         if not page or not manager:
             return
-        index = self.tabs.indexOf(page)
+        mode = getattr(page, "mode", "music")
+        tabs = self.mode_queue_tabs.get(mode)
+        tab_bar = self.mode_tab_bars.get(mode)
+        if tabs is None or tab_bar is None:
+            return
+        index = tabs.indexOf(page)
         if index < 0:
             return
         state = tab_visual_state(
@@ -669,7 +893,7 @@ class MainWindow(QMainWindow):
             running=manager.is_running(),
             stopped_by_user=manager.stopped_by_user(),
         )
-        self.tab_bar.set_tab_state(index, state)
+        tab_bar.set_tab_state(index, state)
 
     def _open_output(self) -> None:
         path = Path(self.folder_edit.text().strip() or self.config.get("download_dir", ""))
@@ -781,15 +1005,29 @@ class MainWindow(QMainWindow):
     def _append_log(self, line: str) -> None:
         self.log_view.appendPlainText(line)
 
+    def _on_mode_changed(self, _index: int) -> None:
+        self.archive_check.setText(t("skip_archive_video") if self.current_mode() != "music" else t("skip_archive"))
+        self._persist_from_controls()
+
     def _on_format_changed(self) -> None:
         self._persist_from_controls()
-        fmt = self.format_combo.currentData()
+        music_fmt = self.mode_quality_combos["music"].currentData()
+        video_quality = self.mode_quality_combos["video"].currentData()
+        anywhere_quality = self.mode_quality_combos["anywhere"].currentData()
         for page in self.pages.values():
-            page.refresh_format(fmt)
+            mode = getattr(page, "mode", "music")
+            if mode == "music":
+                page.refresh_format(str(music_fmt or "mp3"))
+            elif mode == "video":
+                page.refresh_format(str(video_quality or "best"))
+            else:
+                page.refresh_format(str(anywhere_quality or "best"))
 
     def _persist_from_controls(self) -> None:
         self.config["download_dir"] = self.folder_edit.text().strip()
-        self.config["format"] = self.format_combo.currentData()
+        self.config["format"] = self.mode_quality_combos["music"].currentData()
+        self.config["video_quality"] = self.mode_quality_combos["video"].currentData()
+        self.config["mode"] = self.current_mode()
         self.config["use_archive"] = self.archive_check.isChecked()
         save_config(self.config)
 
@@ -810,6 +1048,9 @@ class MainWindow(QMainWindow):
         if self.expand_worker and self.expand_worker.isRunning():
             self.expand_worker.stop()
             self.expand_worker.wait(2000)
+        if self.discover_worker and self.discover_worker.isRunning():
+            self.discover_worker.stop()
+            self.discover_worker.wait(2000)
         if self.release_worker and self.release_worker.isRunning():
             self.release_worker.wait(2500)
         if self.update_worker and self.update_worker.isRunning():

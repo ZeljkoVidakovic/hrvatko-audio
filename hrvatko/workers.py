@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
 from hrvatko.binaries import ytdlp_command
+from hrvatko.discover import DiscoveredVideo, discover_url
 from hrvatko.errors import classify_error, short_status, should_retry
 from hrvatko.i18n import t
 from hrvatko.models import Track, TrackStatus
@@ -137,6 +138,46 @@ class ExpandWorker(QThread):
             if classify_error(last_error) in {"private", "unavailable"}:
                 break
         return [], last_output, last_error
+
+
+class DiscoverWorker(QThread):
+    log = Signal(str)
+    url_videos = Signal(str, object)
+    url_failed = Signal(str, str)
+    finished_ok = Signal(int)
+
+    def __init__(
+        self,
+        urls: list[str],
+        ytdlp: str,
+        cookies_browser: str,
+        cookies_file: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.urls = urls
+        self.ytdlp = ytdlp
+        self.cookies_browser = cookies_browser
+        self.cookies_file = cookies_file
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        found = 0
+        for url in self.urls:
+            if self._stop:
+                break
+            self.log.emit(f"Searching {url}")
+            videos, error = discover_url(url, self.ytdlp, self.cookies_browser, self.cookies_file)
+            if not videos:
+                self.url_failed.emit(url, error or "No videos were found on this page.")
+                continue
+            self.url_videos.emit(url, videos)
+            found += len(videos)
+            self.log.emit(f"Found {len(videos)} video(s) on {url}")
+        self.finished_ok.emit(found)
 
 
 class DownloadWorker(QThread):

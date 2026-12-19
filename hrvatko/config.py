@@ -16,6 +16,8 @@ CONFIG_FILE_NAME = "config.json"
 DEFAULTS: dict[str, Any] = {
     "download_dir": "",
     "format": "mp3",
+    "video_quality": "best",
+    "mode": "music",
     "cookies_browser": "none",
     "cookies_mode": "none",
     "cookies_file": "",
@@ -68,6 +70,10 @@ def load_config() -> dict[str, Any]:
     data["concurrency"] = int(_clamp_float(data.get("concurrency"), 1, 4, 2))
     if data.get("format") not in {"mp3", "original", "flac"}:
         data["format"] = "mp3"
+    if data.get("video_quality") not in {"best", "2160", "1440", "1080", "720", "480", "360"}:
+        data["video_quality"] = "best"
+    if data.get("mode") not in {"music", "video", "anywhere"}:
+        data["mode"] = "music"
     if data.get("cookies_browser") not in {"none", "chrome", "edge", "firefox"}:
         data["cookies_browser"] = "none"
     if data.get("cookies_mode") not in {"none", "app", "system", "file"}:

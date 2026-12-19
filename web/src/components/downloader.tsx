@@ -43,10 +43,26 @@ type Track = {
   downloadUrl: string;
 };
 
+type Mode = "music" | "video" | "anywhere";
+type VideoQuality = "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
+
+type DiscoveredVideo = {
+  title: string;
+  url: string;
+  duration: string;
+  resolution: string;
+  source: string;
+  videoId: string;
+  playlistTitle: string;
+  playlistIndex: number | null;
+  pageUrl: string;
+};
+
 type Tab = {
   id: string;
   kind: "singles" | "playlist";
   name: string;
+  mode: Mode;
   running: boolean;
   paused: boolean;
   state: "idle" | "ongoing" | "stopped" | "done";
@@ -60,10 +76,19 @@ type Snapshot = {
   logs: string[];
   running: boolean;
   format: "mp3" | "original" | "flac";
+  videoQuality: VideoQuality;
   useArchive: boolean;
   concurrency: number;
   error?: string;
 };
+
+const MODE_SINGLES: Record<Mode, string> = {
+  music: "singles",
+  video: "video-singles",
+  anywhere: "anywhere-singles",
+};
+
+const VIDEO_QUALITIES: VideoQuality[] = ["best", "2160", "1440", "1080", "720", "480", "360"];
 
 const STATUS_KEY: Record<string, string> = {
   Queued: "status_queued",
@@ -102,15 +127,19 @@ function tabClass(state: Tab["state"], selected: boolean): string {
 
 export function Downloader() {
   const [lang, setLang] = useState<Lang>("en");
+  const [mode, setMode] = useState<Mode>("music");
   const [urls, setUrls] = useState("");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [activeId, setActiveId] = useState("singles");
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addingCount, setAddingCount] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [picker, setPicker] = useState<DiscoveredVideo[] | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [logOpen, setLogOpen] = useState(true);
+  const [logOpen, setLogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"general" | "youtube" | "instructions">("general");
   const [instrLang, setInstrLang] = useState<Lang>("en");
@@ -118,7 +147,6 @@ export function Downloader() {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [donateOpen, setDonateOpen] = useState(false);
-  const [barcodeZoom, setBarcodeZoom] = useState(false);
   const [updateResult, setUpdateResult] = useState<{ status: string; latest?: string; error?: string } | null>(null);
   const [updateLinks, setUpdateLinks] = useState<{ exe: string; notes: string } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -176,7 +204,8 @@ export function Downloader() {
     }
   }
 
-  const active = snapshot?.tabs.find((tab) => tab.id === activeId) ?? snapshot?.tabs[0];
+  const modeTabs = (snapshot?.tabs ?? []).filter((tab) => (tab.mode || "music") === mode);
+  const active = modeTabs.find((tab) => tab.id === activeId) ?? modeTabs[0];
   const logText = useMemo(() => snapshot?.logs.join("\n") ?? "", [snapshot?.logs]);
 
   useEffect(() => {
@@ -184,19 +213,27 @@ export function Downloader() {
   }, [logText, logOpen]);
 
   useEffect(() => {
-    if (snapshot && !snapshot.tabs.some((tab) => tab.id === activeId)) setActiveId("singles");
-  }, [snapshot, activeId]);
+    if (snapshot && !modeTabs.some((tab) => tab.id === activeId)) setActiveId(MODE_SINGLES[mode]);
+  }, [snapshot, activeId, mode, modeTabs]);
 
   useEffect(() => {
-    if (!barcodeZoom && !donateOpen) return;
+    if (!donateOpen && !picker) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (barcodeZoom) setBarcodeZoom(false);
+      if (picker) setPicker(null);
       else setDonateOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [barcodeZoom, donateOpen]);
+  }, [donateOpen, picker]);
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    setActiveId(MODE_SINGLES[next]);
+    setSelected([]);
+    setMessage("");
+    setError("");
+  }
 
   function changeLang(next: Lang) {
     setLang(next);
@@ -318,32 +355,89 @@ export function Downloader() {
         </div>
       ) : null}
 
+      <div className="flex flex-wrap gap-2">
+        {(["music", "video", "anywhere"] as Mode[]).map((item) => (
+          <Button key={item} variant={mode === item ? "default" : "outline"} onClick={() => switchMode(item)}>
+            {t(lang, item === "music" ? "mode_music" : item === "video" ? "mode_video" : "mode_anywhere")}
+          </Button>
+        ))}
+      </div>
+
       <Card>
         <CardContent className="flex flex-col gap-4 pt-4">
-          <Label>{t(lang, "paste")}</Label>
+          <Label>{t(lang, mode === "video" ? "paste_video" : mode === "anywhere" ? "paste_anywhere" : "paste")}</Label>
           <Textarea
             value={urls}
             onChange={(event) => setUrls(event.target.value)}
-            placeholder={"https://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=..."}
+            placeholder={
+              mode === "anywhere"
+                ? "https://example.com/watch/video\nhttps://example.com/page-with-embeds"
+                : "https://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=..."
+            }
             className="min-h-28"
           />
           <div className="flex flex-wrap items-center gap-3">
             <Button
-              disabled={busy || adding}
+              disabled={busy || adding || searching}
               onClick={async () => {
+                if (mode === "anywhere") {
+                  setSearching(true);
+                  setError("");
+                  try {
+                    const response = await fetch("/api/discover", {
+                      method: "POST",
+                      credentials: "same-origin",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ urls }),
+                    });
+                    const data = (await response.json()) as {
+                      videos?: DiscoveredVideo[];
+                      errors?: string[];
+                      error?: string;
+                      snapshot?: Snapshot;
+                    };
+                    if (!response.ok) throw new Error(data.error || "Could not search for videos.");
+                    if (data.snapshot) setSnapshot(data.snapshot);
+                    const videos = data.videos ?? [];
+                    if (!videos.length) {
+                      setError(t(lang, "no_videos_found"));
+                      return;
+                    }
+                    if (videos.length === 1) {
+                      const next = await post("/api/queue", {
+                        videos,
+                        videoQuality: snapshot?.videoQuality ?? "best",
+                      });
+                      if (next) {
+                        setUrls("");
+                        setMessage(`${videos.length}`);
+                      }
+                      return;
+                    }
+                    setPicked(videos.map((video) => video.url));
+                    setPicker(videos);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : t(lang, "no_videos_found"));
+                  } finally {
+                    setSearching(false);
+                  }
+                  return;
+                }
                 setAdding(true);
                 setAddingCount(0);
                 try {
                   const next = await post("/api/queue", {
                     urls,
+                    mode,
                     format: snapshot?.format ?? "mp3",
+                    videoQuality: snapshot?.videoQuality ?? "best",
                     useArchive: snapshot?.useArchive ?? true,
                   });
                   if (next) {
-                    const total = next.tabs.reduce((sum, tab) => sum + tab.tracks.length, 0);
+                    const total = next.tabs.filter((tab) => tab.mode === mode).reduce((sum, tab) => sum + tab.tracks.length, 0);
                     setAddingCount(total);
                     setUrls("");
-                    const playlist = next.tabs.find((tab) => tab.kind === "playlist");
+                    const playlist = next.tabs.find((tab) => tab.mode === mode && tab.kind === "playlist");
                     if (playlist) setActiveId(playlist.id);
                     setMessage(`${total}`);
                     await new Promise((resolve) => window.setTimeout(resolve, 450));
@@ -354,27 +448,46 @@ export function Downloader() {
                 }
               }}
             >
-              {t(lang, "add")}
+              {mode === "anywhere" ? t(lang, "find_videos") : t(lang, "add")}
             </Button>
             <span className="text-sm text-muted-foreground">{message}</span>
           </div>
           <div className="flex flex-wrap items-center gap-4">
-            <Label>{t(lang, "format")}</Label>
-            <select
-              className="rounded-md border border-border bg-background px-2 py-1 text-sm"
-              value={snapshot?.format ?? "mp3"}
-              onChange={(event) => void post("/api/queue", { format: event.target.value })}
-            >
-              <option value="mp3">{t(lang, "format_mp3")}</option>
-              <option value="original">{t(lang, "format_original")}</option>
-              <option value="flac">{t(lang, "format_flac")}</option>
-            </select>
+            {mode === "music" ? (
+              <>
+                <Label>{t(lang, "format")}</Label>
+                <select
+                  className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  value={snapshot?.format ?? "mp3"}
+                  onChange={(event) => void post("/api/queue", { format: event.target.value })}
+                >
+                  <option value="mp3">{t(lang, "format_mp3")}</option>
+                  <option value="original">{t(lang, "format_original")}</option>
+                  <option value="flac">{t(lang, "format_flac")}</option>
+                </select>
+              </>
+            ) : (
+              <>
+                <Label>{t(lang, "video_quality")}</Label>
+                <select
+                  className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+                  value={snapshot?.videoQuality ?? "best"}
+                  onChange={(event) => void post("/api/queue", { videoQuality: event.target.value })}
+                >
+                  {VIDEO_QUALITIES.map((quality) => (
+                    <option key={quality} value={quality}>
+                      {t(lang, `quality_${quality}`)}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={snapshot?.useArchive ?? true}
                 onCheckedChange={(checked) => void post("/api/queue", { useArchive: checked === true })}
               />
-              {t(lang, "archive")}
+              {mode === "music" ? t(lang, "archive") : t(lang, "archive_video")}
             </label>
             <Button variant="outline" disabled={busy} onClick={() => void fetch("/api/ytdlp/update", { method: "POST", credentials: "same-origin" }).then(() => refresh())}>
               {t(lang, "update")}
@@ -384,7 +497,7 @@ export function Downloader() {
       </Card>
 
       <div className="flex flex-wrap gap-2">
-        {(snapshot?.tabs ?? []).map((tab) => (
+        {modeTabs.map((tab) => (
           <div
             key={tab.id}
             className={`group flex h-9 min-w-28 items-center rounded-md border px-2 text-sm ${tabClass(tab.state, tab.id === active?.id)}`}
@@ -459,7 +572,7 @@ export function Downloader() {
                 {!snapshot ? (
                   <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, "loading")}</td></tr>
                 ) : active.tracks.length === 0 ? (
-                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, "empty")}</td></tr>
+                  <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, mode === "video" ? "empty_video" : mode === "anywhere" ? "empty_anywhere" : "empty")}</td></tr>
                 ) : (
                   active.tracks.map((track, index) => (
                     <tr key={track.id} className="border-t border-border/60">
@@ -621,12 +734,11 @@ export function Downloader() {
         <a className="underline" href="/admin">{t(lang, "admin_link")}</a>
       </footer>
 
-      {donateOpen && !barcodeZoom ? (
+      {donateOpen ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={() => {
             setDonateOpen(false);
-            setBarcodeZoom(false);
           }}
         >
           <div
@@ -635,21 +747,6 @@ export function Downloader() {
           >
             <h2 className="text-center text-xl font-semibold">{lang === "hr" ? site?.titleHr || t(lang, "donate_beer") : site?.titleEn || t(lang, "donate_beer")}</h2>
             <p className="mb-3 text-center text-sm text-muted-foreground">{lang === "hr" ? site?.messageHr || t(lang, "donate_sub") : site?.messageEn || t(lang, "donate_sub")}</p>
-            <button
-              type="button"
-              className="block w-full cursor-pointer rounded-lg bg-white p-4"
-              title={t(lang, "donate_enlarge")}
-              onClick={() => setBarcodeZoom(true)}
-            >
-              <img
-                src={site?.barcode || "/hub3a.png"}
-                alt="HUB3A PDF417"
-                className="mx-auto h-auto w-full"
-                style={{ imageRendering: "pixelated" }}
-              />
-            </button>
-            <p className="mt-2 text-center text-xs text-muted-foreground">{t(lang, "donate_enlarge")}</p>
-            <p className="mt-2 text-center text-sm text-muted-foreground">{t(lang, "donate_scan")}</p>
             <dl className="mt-3 flex flex-col gap-2 text-sm">
               {[
                 [t(lang, "recipient"), site?.recipient || DONATION.recipient],
@@ -699,27 +796,73 @@ export function Downloader() {
         </div>
       ) : null}
 
-      {barcodeZoom ? (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-6 sm:p-10"
-          onClick={() => setBarcodeZoom(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t(lang, "donate_enlarge_title")}
-        >
-          <div
-            className="flex max-h-[95vh] w-full max-w-5xl flex-col items-center gap-4"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="w-full rounded-xl bg-white p-8 sm:p-12">
-              <img
-                src={site?.barcode || "/hub3a.png"}
-                alt="HUB3A PDF417"
-                className="mx-auto h-auto w-full"
-                style={{ imageRendering: "pixelated" }}
-              />
+      {picker ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-auto rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
+            <h2 className="text-lg font-semibold">{t(lang, "picker_title")}</h2>
+            <p className="mb-3 text-sm text-muted-foreground">
+              {t(lang, "picker_intro").replace("{count}", String(picker.length))}
+            </p>
+            <div className="overflow-x-auto rounded-lg ring-1 ring-zinc-700">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-muted/40 text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2"></th>
+                    <th className="px-3 py-2">{t(lang, "col_title")}</th>
+                    <th className="px-3 py-2">{t(lang, "col_duration")}</th>
+                    <th className="px-3 py-2">{t(lang, "col_resolution")}</th>
+                    <th className="px-3 py-2">{t(lang, "col_source")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {picker.map((video) => (
+                    <tr key={video.url} className="border-t border-border/60">
+                      <td className="px-3 py-2">
+                        <Checkbox
+                          checked={picked.includes(video.url)}
+                          onCheckedChange={(checked) =>
+                            setPicked((current) =>
+                              checked === true ? [...current, video.url] : current.filter((url) => url !== video.url),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium">{video.title}</div>
+                        <div className="text-xs text-muted-foreground">{video.url}</div>
+                      </td>
+                      <td className="px-3 py-2">{video.duration}</td>
+                      <td className="px-3 py-2">{video.resolution}</td>
+                      <td className="px-3 py-2">{video.source}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <Button className="bg-zinc-100 text-zinc-950 hover:bg-white" onClick={() => setBarcodeZoom(false)}>{t(lang, "close")}</Button>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setPicked(picker.map((video) => video.url))}>
+                {t(lang, "picker_select_all")}
+              </Button>
+              <Button variant="outline" onClick={() => setPicker(null)}>{t(lang, "cancel")}</Button>
+              <Button
+                disabled={!picked.length}
+                onClick={async () => {
+                  const videos = picker.filter((video) => picked.includes(video.url));
+                  setPicker(null);
+                  const next = await post("/api/queue", {
+                    videos,
+                    videoQuality: snapshot?.videoQuality ?? "best",
+                  });
+                  if (next) {
+                    setUrls("");
+                    setActiveId(MODE_SINGLES.anywhere);
+                    setMessage(`${videos.length}`);
+                  }
+                }}
+              >
+                {t(lang, "picker_download")}
+              </Button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -739,7 +882,7 @@ export function Downloader() {
                   const tabId = closeTab.id;
                   setCloseTab(null);
                   await post("/api/queue/close", { tabId, deleteFiles });
-                  setActiveId("singles");
+                  setActiveId(MODE_SINGLES[mode]);
                 }}
               >
                 {t(lang, "confirm")}
@@ -749,11 +892,11 @@ export function Downloader() {
         </div>
       ) : null}
 
-      {adding ? (
+      {adding || searching ? (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60">
           <div className="rounded-xl bg-zinc-950/95 px-8 py-6 text-center ring-1 ring-zinc-700">
             <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-2 border-zinc-600 border-t-sky-400" />
-            <p className="font-semibold">{t(lang, "checking_playlist")}</p>
+            <p className="font-semibold">{searching ? t(lang, "searching_videos") : t(lang, "checking_playlist")}</p>
             {addingCount ? (
               <p className="mt-1 text-sm text-muted-foreground">
                 {t(lang, "adding_tracks").replace("{done}", String(addingCount)).replace("{total}", String(addingCount))}

@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Hrvatko MP3 Downloader",
-  description: "Download YouTube songs and playlists in the highest available audio quality.",
+  description: "Download YouTube music, YouTube videos, and videos from other websites.",
   icons: {
     icon: [
       { url: "/favicon.ico" },

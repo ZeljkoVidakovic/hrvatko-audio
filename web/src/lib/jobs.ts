@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { checkBinaries } from "@/lib/binaries";
+import { discoverUrl, isPublicHttpUrl, type DiscoveredVideo } from "@/lib/discover";
 import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
 import {
   looksLikePlaylist,
+  MODE_SINGLES,
   routeKind,
   sanitizeFolderName,
   tabNeedsCloseConfirm,
@@ -19,17 +21,21 @@ import {
   lastError,
   looksLikeThumbnailFailure,
   parseProgressLine,
+  qualityLabel,
   runCapture,
   tracksFromDump,
   type AudioFormat,
   type CookieBrowser,
+  type DownloadMode,
   type Track,
+  type VideoQuality,
 } from "@/lib/ytdlp";
 
 type TabState = {
   id: string;
   kind: "singles" | "playlist";
   name: string;
+  mode: DownloadMode;
   tracks: Track[];
   running: boolean;
   paused: boolean;
@@ -42,6 +48,7 @@ type SessionState = {
   tabs: TabState[];
   logs: string[];
   format: AudioFormat;
+  videoQuality: VideoQuality;
   browser: CookieBrowser;
   useArchive: boolean;
   delaySeconds: number;
@@ -55,7 +62,42 @@ type SessionState = {
 const MAX_URLS = 20;
 const MAX_TRACKS = 200;
 const MAX_LOGS = 500;
-const SINGLES_ID = "singles";
+function emptyTrack(partial: Partial<Track> & Pick<Track, "id" | "title" | "url">): Track {
+  return {
+    playlistTitle: "",
+    playlistIndex: null,
+    quality: "",
+    progress: 0,
+    speed: "",
+    eta: "",
+    status: "Queued",
+    error: "",
+    failLabel: "",
+    fileName: "",
+    filePath: "",
+    tabId: "",
+    mediaKind: "audio",
+    videoQuality: "best",
+    duration: "",
+    resolution: "",
+    source: "",
+    ...partial,
+  };
+}
+
+function singlesTab(mode: DownloadMode): TabState {
+  return {
+    id: MODE_SINGLES[mode],
+    kind: "singles",
+    name: "Singles",
+    mode,
+    tracks: [],
+    running: false,
+    paused: false,
+    stopping: false,
+    stoppedByUser: false,
+  };
+}
 
 const globalStore = globalThis as typeof globalThis & { __hrvatkoSessions?: Map<string, SessionState> };
 
@@ -69,9 +111,10 @@ function createSession(sid: string): SessionState {
   ensureDir(outputDir);
   return {
     sid,
-    tabs: [{ id: SINGLES_ID, kind: "singles", name: "Singles", tracks: [], running: false, paused: false, stopping: false, stoppedByUser: false }],
+    tabs: [singlesTab("music"), singlesTab("video"), singlesTab("anywhere")],
     logs: [],
     format: "mp3",
+    videoQuality: "best",
     browser: "none",
     useArchive: true,
     delaySeconds: 2.5,
@@ -89,6 +132,13 @@ function state(sid: string): SessionState {
   if (existing) {
     if (!existing.cancelled) existing.cancelled = new Set();
     if (!existing.active) existing.active = new Map();
+    if (!existing.videoQuality) existing.videoQuality = "best";
+    for (const mode of ["music", "video", "anywhere"] as const) {
+      if (!existing.tabs.some((tab) => tab.id === MODE_SINGLES[mode])) existing.tabs.push(singlesTab(mode));
+    }
+    for (const tab of existing.tabs) {
+      if (!tab.mode) tab.mode = tab.id === "video-singles" ? "video" : tab.id === "anywhere-singles" ? "anywhere" : "music";
+    }
     return existing;
   }
   const created = createSession(sid);
@@ -145,6 +195,7 @@ export function snapshot(sid: string) {
       id: tab.id,
       kind: tab.kind,
       name: tab.name,
+      mode: tab.mode,
       running: tab.running,
       paused: tab.paused,
       state: tabVisualState(tab.tracks, tab.running, tab.stoppedByUser && !tab.running),
@@ -157,6 +208,7 @@ export function snapshot(sid: string) {
     logs: session.logs,
     running: session.tabs.some((tab) => tab.running),
     format: session.format,
+    videoQuality: session.videoQuality,
     browser: session.browser,
     useArchive: session.useArchive,
     concurrency: session.concurrency,
@@ -164,16 +216,17 @@ export function snapshot(sid: string) {
   };
 }
 
-function playlistTab(session: SessionState, title: string): TabState {
+function playlistTab(session: SessionState, title: string, mode: DownloadMode): TabState {
   const key = sanitizeFolderName(title || "Playlist").toLowerCase();
   const existing = session.tabs.find(
-    (tab) => tab.kind === "playlist" && sanitizeFolderName(tab.name).toLowerCase() === key,
+    (tab) => tab.kind === "playlist" && tab.mode === mode && sanitizeFolderName(tab.name).toLowerCase() === key,
   );
   if (existing) return existing;
   const tab: TabState = {
     id: crypto.randomUUID(),
     kind: "playlist",
     name: title || "Playlist",
+    mode,
     tracks: [],
     running: false,
     paused: false,
@@ -184,13 +237,23 @@ function playlistTab(session: SessionState, title: string): TabState {
   return tab;
 }
 
-export async function addUrls(sid: string, urls: string[]) {
+function singlesFor(session: SessionState, mode: DownloadMode): TabState {
+  const id = MODE_SINGLES[mode];
+  const existing = session.tabs.find((tab) => tab.id === id);
+  if (existing) return existing;
+  const created = singlesTab(mode);
+  session.tabs.push(created);
+  return created;
+}
+
+export async function addUrls(sid: string, urls: string[], mode: DownloadMode = "music") {
   if (urls.length === 0) throw new Error("Paste one or more YouTube song or playlist URLs.");
   if (urls.length > MAX_URLS) throw new Error(`Add at most ${MAX_URLS} URLs at a time.`);
   const binaries = checkBinaries();
   if (!binaries.ytdlp) throw new Error(binaries.message || "yt-dlp is not available.");
   const session = state(sid);
   let added = 0;
+  const mediaKind = mode === "music" ? "audio" : "video";
   for (const url of urls) {
     log(session, `Resolving ${url}`);
     let tracks: Track[] = [];
@@ -208,38 +271,39 @@ export async function addUrls(sid: string, urls: string[]) {
     }
     if (!tracks.length) {
       const error = lastError(output) || "Could not read any tracks from this URL.";
-      const failed: Track = {
+      const failed = emptyTrack({
         id: crypto.randomUUID(),
         title: url,
         url,
-        playlistTitle: "",
-        playlistIndex: null,
-        quality: "",
-        progress: 0,
-        speed: "",
-        eta: "",
         status: "Failed",
         error: classifyError(error) === "auth" && !signedIn(session) ? `${error} — Sign in to YouTube in Settings` : error,
         failLabel: shortStatus(error),
-        fileName: "",
-        filePath: "",
-        tabId: SINGLES_ID,
-      };
-      session.tabs[0].tracks.push(failed);
+        tabId: MODE_SINGLES[mode],
+        mediaKind,
+        videoQuality: session.videoQuality,
+      });
+      singlesFor(session, mode).tracks.push(failed);
       log(session, failed.error);
       continue;
     }
     const kind = routeKind(url, tracks);
     const tab =
       kind === "playlist"
-        ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist")
-        : session.tabs[0];
+        ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist", mode)
+        : singlesFor(session, mode);
     for (const track of tracks) {
       if (allTracks(session).length >= MAX_TRACKS) {
         throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
       }
-      const safeUrl = track.url.startsWith("https://") ? track.url : url;
-      tab.tracks.push({ ...track, url: safeUrl, quality: FORMAT_LABELS[session.format], tabId: tab.id });
+      const safeUrl = track.url.startsWith("http://") || track.url.startsWith("https://") ? track.url : url;
+      tab.tracks.push({
+        ...track,
+        url: safeUrl,
+        quality: qualityLabel(mediaKind, mediaKind === "video" ? session.videoQuality : session.format),
+        tabId: tab.id,
+        mediaKind,
+        videoQuality: session.videoQuality,
+      });
       added += 1;
     }
     log(session, `Queued ${tracks.length} track(s) from ${url}`);
@@ -248,15 +312,99 @@ export async function addUrls(sid: string, urls: string[]) {
   return { added, snapshot: snapshot(sid) };
 }
 
+export async function discoverUrls(sid: string, urls: string[]) {
+  if (urls.length === 0) throw new Error("Paste one or more http(s) video or webpage URLs.");
+  if (urls.length > MAX_URLS) throw new Error(`Add at most ${MAX_URLS} URLs at a time.`);
+  const binaries = checkBinaries();
+  if (!binaries.ytdlp) throw new Error(binaries.message || "yt-dlp is not available.");
+  const session = state(sid);
+  const found: Array<DiscoveredVideo & { pageUrl: string }> = [];
+  const errors: string[] = [];
+  for (const url of urls) {
+    if (!(await isPublicHttpUrl(url))) {
+      errors.push(`${url}: That URL is not a public http(s) address.`);
+      continue;
+    }
+    log(session, `Searching ${url}`);
+    const result = await discoverUrl(url, binaries.ytdlp, cookieBrowser(session), session.cookiesFile);
+    if (!result.videos.length) {
+      errors.push(result.error || "No videos were found on this page.");
+      log(session, result.error || `No videos found on ${url}`);
+      continue;
+    }
+    for (const video of result.videos) found.push({ ...video, pageUrl: url });
+    log(session, `Found ${result.videos.length} video(s) on ${url}`);
+  }
+  return { videos: found, errors, snapshot: snapshot(sid) };
+}
+
+export function addDiscovered(
+  sid: string,
+  videos: Array<{ title?: string; url?: string; pageUrl?: string; playlistTitle?: string; playlistIndex?: number | null; videoId?: string; duration?: string; resolution?: string; source?: string }>,
+  quality?: VideoQuality,
+) {
+  const session = state(sid);
+  if (quality) session.videoQuality = quality;
+  const chosen = videos.filter((video) => typeof video.url === "string" && video.url.startsWith("http"));
+  if (!chosen.length) throw new Error("Select at least one video to download.");
+  let added = 0;
+  const playlist = chosen.length > 1 && chosen.some((video) => video.playlistTitle);
+  const sourceUrl = String(chosen[0].pageUrl || chosen[0].url);
+  const tracks: Track[] = chosen.map((video, index) =>
+    emptyTrack({
+      id: crypto.randomUUID(),
+      title: String(video.title || video.url),
+      url: String(video.url),
+      playlistTitle: playlist ? String(video.playlistTitle || "Playlist") : "",
+      playlistIndex: playlist ? Number(video.playlistIndex || index + 1) : null,
+      mediaKind: "video",
+      videoQuality: session.videoQuality,
+      duration: String(video.duration || ""),
+      resolution: String(video.resolution || ""),
+      source: String(video.source || ""),
+      quality: qualityLabel("video", session.videoQuality),
+    }),
+  );
+  const kind = routeKind(sourceUrl, tracks);
+  const tab =
+    kind === "playlist"
+      ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist", "anywhere")
+      : singlesFor(session, "anywhere");
+  for (const track of tracks) {
+    if (allTracks(session).length >= MAX_TRACKS) {
+      throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
+    }
+    tab.tracks.push({ ...track, tabId: tab.id });
+    added += 1;
+  }
+  log(session, `Queued ${added} discovered video(s)`);
+  return { added, snapshot: snapshot(sid) };
+}
+
 export function configure(
   sid: string,
-  options: { format?: AudioFormat; browser?: CookieBrowser; useArchive?: boolean; concurrency?: number },
+  options: {
+    format?: AudioFormat;
+    videoQuality?: VideoQuality;
+    browser?: CookieBrowser;
+    useArchive?: boolean;
+    concurrency?: number;
+  },
 ) {
   const session = state(sid);
   if (options.format) {
     session.format = options.format;
     for (const track of allTracks(session)) {
-      if (track.status === "Queued") track.quality = FORMAT_LABELS[options.format];
+      if (track.status === "Queued" && track.mediaKind !== "video") track.quality = FORMAT_LABELS[options.format];
+    }
+  }
+  if (options.videoQuality) {
+    session.videoQuality = options.videoQuality;
+    for (const track of allTracks(session)) {
+      if (track.status === "Queued" && track.mediaKind === "video") {
+        track.videoQuality = options.videoQuality;
+        track.quality = qualityLabel("video", options.videoQuality);
+      }
     }
   }
   if (options.browser) session.browser = options.browser;
@@ -564,6 +712,8 @@ function runDownload(
     useArchive: session.useArchive,
     attempt,
     embedThumbnail,
+    mediaKind: track.mediaKind,
+    videoQuality: track.videoQuality || session.videoQuality,
   });
   log(session, `$ ${ytdlp} ${args.join(" ")}`);
   return new Promise((resolvePromise) => {
@@ -627,7 +777,8 @@ function runDownload(
 }
 
 function attachFile(session: SessionState, track: Track, hinted: string) {
-  const candidates = [hinted, hinted.replace(/\.[^.]+$/, `.${session.format === "original" ? "m4a" : session.format}`)];
+  const ext = track.mediaKind === "video" ? "mp4" : session.format === "original" ? "m4a" : session.format;
+  const candidates = [hinted, hinted.replace(/\.[^.]+$/, `.${ext}`)];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
       const resolved = resolve(candidate);

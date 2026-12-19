@@ -21,11 +21,11 @@ ICO_SIZES = {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}
 
 class VersionTests(unittest.TestCase):
     def test_version_is_024(self):
-        self.assertEqual(__version__, "0.2.4")
+        self.assertEqual(__version__, "0.3.0")
         web_pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "0.2.4"', web_pkg)
+        self.assertIn('"version": "0.3.0"', web_pkg)
         updates = (ROOT / "web" / "src" / "lib" / "updates.ts").read_text(encoding="utf-8")
-        self.assertIn('APP_VERSION = "0.2.4"', updates)
+        self.assertIn('APP_VERSION = "0.3.0"', updates)
 
 
 class FrozenBarcodeTests(unittest.TestCase):
@@ -139,17 +139,16 @@ class TranslationAndUiTests(unittest.TestCase):
         web = (ROOT / "web" / "src" / "lib" / "i18n.ts").read_text(encoding="utf-8")
         self.assertIn('col_remove: "Remove"', web)
         self.assertIn('col_remove: "Ukloni"', web)
-        self.assertIn('donate_enlarge: "Click to enlarge"', web)
-        self.assertIn('donate_enlarge: "Kliknite za povećanje"', web)
         downloader = (ROOT / "web" / "src" / "components" / "downloader.tsx").read_text(encoding="utf-8")
         self.assertIn('t(lang, "col_remove")', downloader)
-        self.assertIn("setBarcodeZoom(true)", downloader)
-        self.assertIn('imageRendering: "pixelated"', downloader)
+        self.assertNotIn("setBarcodeZoom(true)", downloader)
+        self.assertNotIn("HUB3A PDF417", downloader)
 
-    def test_desktop_queue_header_and_donate_barcode_load(self):
-        from PySide6.QtWidgets import QApplication
+    def test_desktop_queue_header_and_donate_iban_only(self):
+        from PySide6.QtWidgets import QApplication, QLabel
 
-        from hrvatko.ui.donate_dialog import DonateDialog, load_barcode_pixmap
+        from hrvatko.hub30 import IBAN, RECIPIENT
+        from hrvatko.ui.donate_dialog import DonateDialog
         from hrvatko.ui.main_window import MainWindow
 
         app = QApplication.instance() or QApplication([])
@@ -161,12 +160,12 @@ class TranslationAndUiTests(unittest.TestCase):
         page.retranslate()
         self.assertEqual(page.table.horizontalHeaderItem(page.table.columnCount() - 1).text(), "Ukloni")
         set_language("en")
-        pixmap = load_barcode_pixmap()
-        self.assertFalse(pixmap.isNull())
-        self.assertGreater(pixmap.width(), 100)
         dialog = DonateDialog(window)
-        self.assertFalse(dialog.card.pixmap().isNull())
-        self.assertEqual(dialog.card.toolTip(), "Click to enlarge")
+        self.assertFalse(hasattr(dialog, "card"))
+        texts = " ".join(label.text() for label in dialog.findChildren(QLabel))
+        self.assertIn(RECIPIENT, texts)
+        self.assertIn(IBAN, texts)
+        self.assertIn("Da se nađe za pivo", texts)
         dialog.close()
         window.close()
         app.processEvents()

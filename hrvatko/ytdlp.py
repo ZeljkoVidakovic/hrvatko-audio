@@ -39,6 +39,25 @@ FORMAT_LABELS = {
     "flac": "FLAC",
 }
 
+VIDEO_QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
+VIDEO_QUALITY_LABELS = {
+    "best": "Best available (MP4)",
+    "2160": "2160p (4K)",
+    "1440": "1440p",
+    "1080": "1080p",
+    "720": "720p",
+    "480": "480p",
+    "360": "360p",
+}
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+}
+
 # Attempt 1 is highest quality. Later attempts relax format choice and player clients.
 FALLBACK_ATTEMPTS: list[dict[str, str | None]] = [
     {"format": "bestaudio/best", "extractor_args": None},
@@ -64,6 +83,8 @@ class DownloadOptions:
     signed_in: bool = False
     use_archive: bool = True
     embed_thumbnail: bool = True
+    media_kind: str = "audio"
+    video_quality: str = "best"
 
 
 @dataclass
@@ -79,7 +100,15 @@ class ProgressUpdate:
     error_line: str = ""
 
 
-def parse_urls(text: str) -> list[str]:
+def is_youtube_url(url: str) -> bool:
+    match = re.match(r"^https?://([^/]+)", url.strip(), re.I)
+    if not match:
+        return False
+    host = match.group(1).split("@")[-1].split(":")[0].lower()
+    return host in YOUTUBE_HOSTS
+
+
+def parse_urls(text: str, youtube_only: bool = False) -> list[str]:
     urls: list[str] = []
     seen: set[str] = set()
     for raw in text.splitlines():
@@ -88,10 +117,33 @@ def parse_urls(text: str) -> list[str]:
             continue
         if not re.match(r"^https?://", line, re.I):
             continue
+        if youtube_only and not is_youtube_url(line):
+            continue
         if line not in seen:
             seen.add(line)
             urls.append(line)
     return urls
+
+
+def video_format_selector(quality: str, attempt: int = 0) -> str:
+    """Build a yt-dlp format string that prefers MP4 video plus audio."""
+    height = None if quality == "best" or quality not in VIDEO_QUALITIES else int(quality)
+    cap = f"[height<={height}]" if height else ""
+    if attempt <= 0:
+        return (
+            f"bestvideo{cap}[ext=mp4]+bestaudio[ext=m4a]/"
+            f"bestvideo{cap}+bestaudio/"
+            f"best{cap}[ext=mp4]/best{cap}/best"
+        )
+    if attempt == 1:
+        return f"bestvideo{cap}+bestaudio/best{cap}/best"
+    return f"best{cap}/best"
+
+
+def quality_label(media_kind: str, format_key: str) -> str:
+    if media_kind == "video":
+        return VIDEO_QUALITY_LABELS.get(format_key, VIDEO_QUALITY_LABELS["best"])
+    return FORMAT_LABELS.get(format_key, "")
 
 
 def sanitize_folder_name(name: str) -> str:
@@ -163,7 +215,17 @@ def download_command(
     attempt: int,
     embed_thumbnail: bool = True,
 ) -> list[str]:
-    spec = FALLBACK_ATTEMPTS[min(attempt, len(FALLBACK_ATTEMPTS) - 1)]
+    video = (track.media_kind or options.media_kind) == "video"
+    if video:
+        quality = track.video_quality or options.video_quality or "best"
+        format_selector = video_format_selector(quality, attempt)
+        extractor_args = None if attempt <= 0 else (
+            "youtube:player_client=default,web,android" if attempt == 1 else "youtube:player_client=android,web"
+        )
+    else:
+        spec = FALLBACK_ATTEMPTS[min(attempt, len(FALLBACK_ATTEMPTS) - 1)]
+        format_selector = str(spec["format"])
+        extractor_args = spec["extractor_args"]
     cmd = [
         *ytdlp_command(options.ytdlp),
         "--newline",
@@ -178,7 +240,7 @@ def download_command(
         "3",
         *js_runtime_args(),
         "-f",
-        str(spec["format"]),
+        format_selector,
         "-o",
         output_template(track),
         "-P",
@@ -189,19 +251,22 @@ def download_command(
         "after_move:HRVATKO_FILE:%(filepath)s",
         "--no-simulate",
     ]
+    if video:
+        cmd.extend(["--merge-output-format", "mp4"])
     if embed_thumbnail:
         cmd.extend(["--embed-thumbnail", "--convert-thumbnails", "jpg"])
-    if spec["extractor_args"]:
-        cmd.extend(["--extractor-args", str(spec["extractor_args"])])
+    if extractor_args:
+        cmd.extend(["--extractor-args", str(extractor_args)])
     cmd.extend(cookie_args(options.cookies_browser, options.cookies_file))
     if options.use_archive:
         cmd.extend(["--download-archive", str(archive_path(options.output_dir))])
 
-    if options.audio_format == "mp3":
-        cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
-    elif options.audio_format == "flac":
-        cmd.extend(["-x", "--audio-format", "flac", "--audio-quality", "0"])
-    # original: keep bestaudio container (m4a/opus/webm)
+    if not video:
+        if options.audio_format == "mp3":
+            cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
+        elif options.audio_format == "flac":
+            cmd.extend(["-x", "--audio-format", "flac", "--audio-quality", "0"])
+        # original: keep bestaudio container (m4a/opus/webm)
 
     cmd.append(track.url)
     return cmd
@@ -326,7 +391,7 @@ def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path |
         return None
     stem_hint = track.title
     candidates = sorted(search_root.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-    audio_exts = {".mp3", ".m4a", ".opus", ".webm", ".flac", ".ogg", ".wav", ".aac"}
+    audio_exts = {".mp3", ".m4a", ".opus", ".webm", ".flac", ".ogg", ".wav", ".aac", ".mp4", ".mkv", ".mov", ".m4v"}
     for path in candidates:
         if path.suffix.lower() in audio_exts and stem_hint[:20].lower() in path.stem.lower():
             return path

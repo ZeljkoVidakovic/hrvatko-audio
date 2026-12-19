@@ -1,9 +1,9 @@
-"""Donate and contact dialog with the Croatian HUB3A payment barcode."""
+"""Donate and contact dialog with IBAN payment details."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QMouseEvent, QPixmap
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -20,7 +20,10 @@ from hrvatko.i18n import t
 from hrvatko.resources import app_icon_file
 
 
-def load_barcode_pixmap() -> QPixmap:
+def load_barcode_pixmap():
+    """Kept for packaging tests; the Donate dialog no longer shows the barcode."""
+    from PySide6.QtGui import QPixmap
+
     path = barcode_path()
     pixmap = QPixmap()
     if path.is_file():
@@ -30,68 +33,12 @@ def load_barcode_pixmap() -> QPixmap:
     return pixmap
 
 
-def sharp_barcode(pixmap: QPixmap, width: int) -> QPixmap:
-    if pixmap.isNull():
-        return pixmap
-    return pixmap.scaledToWidth(width, Qt.TransformationMode.FastTransformation)
-
-
-class BarcodeCard(QLabel):
-    clicked = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet("background: white; padding: 12px; border-radius: 8px;")
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-        super().mousePressEvent(event)
-
-
-class BarcodeZoomDialog(QDialog):
-    def __init__(self, pixmap: QPixmap, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setModal(True)
-        self.setWindowIcon(parent.windowIcon() if parent is not None else self.windowIcon())
-        self._card = QLabel()
-        self._card.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._card.setStyleSheet("background: white; padding: 36px; border-radius: 8px;")
-        if not pixmap.isNull():
-            screen = QApplication.primaryScreen()
-            max_width = 920
-            if screen is not None:
-                max_width = min(max_width, max(480, screen.availableGeometry().width() - 160))
-            self._card.setPixmap(sharp_barcode(pixmap, max_width))
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addWidget(self._card, 1)
-        self.close_btn = QPushButton()
-        self.close_btn.clicked.connect(self.accept)
-        layout.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignRight)
-        self.retranslate()
-
-    def retranslate(self) -> None:
-        self.setWindowTitle(t("donate_enlarge_title"))
-        self.close_btn.setText(t("close"))
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and not self._card.geometry().contains(event.position().toPoint()):
-            self.reject()
-            return
-        super().mousePressEvent(event)
-
-
 class DonateDialog(QDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMinimumWidth(520)
         icon_path = app_icon_file()
         if icon_path.is_file():
-            from PySide6.QtGui import QIcon
-
             self.setWindowIcon(QIcon(str(icon_path)))
         layout = QVBoxLayout(self)
 
@@ -103,23 +50,6 @@ class DonateDialog(QDialog):
         self.sub.setWordWrap(True)
         layout.addWidget(self.beer)
         layout.addWidget(self.sub)
-
-        self._barcode = load_barcode_pixmap()
-        self.card = BarcodeCard()
-        if not self._barcode.isNull():
-            self.card.setPixmap(sharp_barcode(self._barcode, 460))
-        self.card.clicked.connect(self._enlarge_barcode)
-        layout.addWidget(self.card)
-
-        self.enlarge_hint = QLabel()
-        self.enlarge_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.enlarge_hint.setObjectName("mutedLabel")
-        layout.addWidget(self.enlarge_hint)
-
-        self.scan = QLabel()
-        self.scan.setWordWrap(True)
-        self.scan.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.scan)
 
         form = QFormLayout()
         self.recipient_label = QLabel()
@@ -156,11 +86,6 @@ class DonateDialog(QDialog):
         layout.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignRight)
         self.retranslate()
 
-    def _enlarge_barcode(self) -> None:
-        if self._barcode.isNull():
-            return
-        BarcodeZoomDialog(self._barcode, self).exec()
-
     def _copy_row(self, value: str) -> QWidget:
         wrap = QWidget()
         row = QHBoxLayout(wrap)
@@ -183,9 +108,6 @@ class DonateDialog(QDialog):
         self.setWindowTitle(t("donate_title"))
         self.beer.setText(t("donate_beer"))
         self.sub.setText(t("donate_sub"))
-        self.scan.setText(t("donate_scan"))
-        self.enlarge_hint.setText(t("donate_enlarge"))
-        self.card.setToolTip(t("donate_enlarge"))
         self.recipient_label.setText(t("recipient"))
         self.iban_label.setText(t("iban"))
         self.model_label.setText(t("model"))

@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from hrvatko.i18n import status_text, t
 from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
 from hrvatko.ui.styles import ERR, INFO, MUTED, OK, WARN
-from hrvatko.ytdlp import FORMAT_LABELS
+from hrvatko.ytdlp import quality_label
 
 INSERT_CHUNK = 40
 
@@ -52,6 +52,7 @@ class QueuePage(QWidget):
         self.tracks: list[Track] = []
         self.row_by_uid: dict[str, int] = {}
         self.format_key = "mp3"
+        self.media_kind = "audio"
         self._batch_queue: list[Track] = []
         self._batch_done = 0
         self._batch_total = 0
@@ -272,7 +273,7 @@ class QueuePage(QWidget):
 
     def refresh_format(self, format_key: str) -> None:
         self.format_key = format_key
-        label = FORMAT_LABELS.get(format_key, "")
+        label = quality_label(self.media_kind, format_key)
         for track in self.tracks:
             if track.status == TrackStatus.QUEUED and not track.quality:
                 row = self.row_by_uid.get(track.uid)
@@ -299,7 +300,7 @@ class QueuePage(QWidget):
         title_item = QTableWidgetItem(track.display_title)
         title_item.setToolTip(track.url)
         self.table.setItem(row, 1, title_item)
-        fmt = FORMAT_LABELS.get(self.format_key, "")
+        fmt = quality_label(self.media_kind, self.format_key)
         self.table.setItem(row, 2, QTableWidgetItem(track.quality or fmt))
         bar = QProgressBar()
         bar.setRange(0, 100)

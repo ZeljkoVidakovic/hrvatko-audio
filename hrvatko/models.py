@@ -40,6 +40,11 @@ class Track:
     fail_label: str = ""
     output_path: str = ""
     skipped: bool = False
+    media_kind: str = "audio"
+    video_quality: str = "best"
+    duration: str = ""
+    resolution: str = ""
+    source: str = ""
 
     @property
     def display_title(self) -> str:

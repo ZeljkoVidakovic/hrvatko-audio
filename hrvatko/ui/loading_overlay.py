@@ -48,13 +48,25 @@ class LoadingOverlay(QWidget):
         self.retranslate()
 
     def retranslate(self) -> None:
-        self.title.setText(t("checking_playlist"))
+        if self.property("mode") == "searching":
+            self.title.setText(t("searching_videos"))
+        else:
+            self.title.setText(t("checking_playlist"))
         if self.property("mode") == "adding" and self.bar.maximum() > 0:
             self.detail.setText(t("adding_tracks", done=self.bar.value(), total=self.bar.maximum()))
 
     def show_checking(self) -> None:
         self.setProperty("mode", "checking")
         self.title.setText(t("checking_playlist"))
+        self.detail.setText("")
+        self.bar.setRange(0, 0)
+        self._cover_parent()
+        self.show()
+        self.raise_()
+
+    def show_searching(self) -> None:
+        self.setProperty("mode", "searching")
+        self.title.setText(t("searching_videos"))
         self.detail.setText("")
         self.bar.setRange(0, 0)
         self._cover_parent()
