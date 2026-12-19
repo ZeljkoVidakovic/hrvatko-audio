@@ -10,6 +10,8 @@ from hrvatko import __version__
 
 RELEASE_API = "https://api.github.com/repos/ZeljkoVidakovic/hrvatko-audio/releases/latest"
 EXE_URL = "https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/latest/download/HrvatkoMP3Downloader.exe"
+SETUP_URL = "https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/latest/download/HrvatkoMP3Downloader-Setup.exe"
+SUMS_URL = "https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/latest/download/SHA256SUMS.txt"
 NOTES_URL = "https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/latest"
 
 
@@ -48,12 +50,23 @@ def check_for_updates(timeout: float = 8.0) -> dict[str, str | bool]:
     if not tag:
         return {"ok": False, "status": "error", "message": "The latest release has no version tag."}
     newer = is_newer(tag, __version__)
+    assets: list[dict[str, str]] = []
+    for item in payload.get("assets") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        url = str(item.get("browser_download_url") or "")
+        if name:
+            assets.append({"name": name, "browser_download_url": url})
     return {
         "ok": True,
         "status": "update" if newer else "current",
         "latest": tag.lstrip("vV"),
         "current": __version__,
         "exe_url": EXE_URL,
+        "setup_url": SETUP_URL,
+        "sums_url": SUMS_URL,
         "notes_url": notes,
+        "assets": assets,
         "message": "",
     }

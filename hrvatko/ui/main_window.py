@@ -58,12 +58,15 @@ from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.setup_dialog import SetupDialog
 from hrvatko.ui.tab_bar import StatusTabBar
 from hrvatko.ui.video_picker import VideoPickerDialog
+from hrvatko.self_update import can_self_update
+from hrvatko.updater import request_app_exit
 from hrvatko.updates import EXE_URL, NOTES_URL
 from hrvatko.workers import (
     DiscoverWorker,
     DownloadManager,
     ExpandWorker,
     ReleaseCheckWorker,
+    SelfUpdateWorker,
     SlotPool,
     UpdateWorker,
 )
@@ -110,9 +113,11 @@ class MainWindow(QMainWindow):
         self._pending_discoveries: list[tuple[str, list[DiscoveredVideo]]] = []
         self.update_worker: UpdateWorker | None = None
         self.release_worker: ReleaseCheckWorker | None = None
+        self.self_update_worker: SelfUpdateWorker | None = None
         self.setup_dialog: SetupDialog | None = None
         self._setup_running = False
         self._release_manual = False
+        self._last_release: dict = {}
         self.pool = SlotPool(int(self.config.get("concurrency", 2)))
         self.binaries = check_binaries(
             self.config.get("ytdlp_path", ""),
@@ -282,7 +287,8 @@ class MainWindow(QMainWindow):
         self.overlay.hide()
         self.update_overlay = UpdateOverlay(self)
         self.update_overlay.hide()
-        self.update_overlay.update_requested.connect(self._open_desktop_download)
+        self.update_overlay.update_requested.connect(self._on_update_requested)
+        self.update_overlay.open_download_page.connect(self._open_download_page)
         self.donate_toast = DonateToast(self)
         self.donate_toast.donate_clicked.connect(self._open_donate)
         self.donate_toast.hide()
@@ -1109,6 +1115,53 @@ class MainWindow(QMainWindow):
     def _open_desktop_download(self) -> None:
         QDesktopServices.openUrl(QUrl(EXE_URL))
 
+    def _open_download_page(self) -> None:
+        url = str(self._last_release.get("notes_url") or NOTES_URL)
+        QDesktopServices.openUrl(QUrl(url))
+
+    def _on_update_requested(self) -> None:
+        if can_self_update():
+            self._start_self_update()
+            return
+        self._open_download_page()
+
+    def _start_self_update(self) -> None:
+        if self.self_update_worker and self.self_update_worker.isRunning():
+            return
+        if not self.update_overlay.isVisible():
+            latest = str(self._last_release.get("latest") or "")
+            self.update_overlay.show_update(latest)
+        self.update_overlay.set_busy(True)
+        self.update_overlay.set_progress(1, "update_downloading")
+        worker = SelfUpdateWorker(self._last_release, self)
+        worker.progress.connect(self._on_self_update_progress)
+        worker.finished_update.connect(self._on_self_update_finished)
+        self.self_update_worker = worker
+        worker.start()
+
+    def _on_self_update_progress(self, percent: int, status: str) -> None:
+        self.update_overlay.set_progress(percent, status)
+        self.update_notice.setText(t(status) if status else "")
+
+    def _on_self_update_finished(self, result: object) -> None:
+        data = result if isinstance(result, dict) else {}
+        if data.get("ok"):
+            self.update_overlay.set_progress(100, "update_installing")
+            request_app_exit()
+            return
+        key = str(data.get("key") or "update_apply_failed")
+        error = str(data.get("error") or "")
+        if key == "update_not_writable":
+            message = t("update_not_writable")
+        elif key == "update_verify_failed":
+            message = t("update_verify_failed")
+        else:
+            message = t("update_apply_failed", error=error or "GitHub")
+        self.update_overlay.show_error(message)
+        self.update_notice.setText(message)
+        if self._release_manual:
+            QMessageBox.warning(self, t("check_updates"), message)
+
     def _open_donate(self) -> None:
         DonateDialog(self).exec()
 
@@ -1140,6 +1193,7 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, t("check_updates"), text)
             return
         latest = str(data.get("latest") or "")
+        self._last_release = data
         text = t("update_available", version=latest)
         self.update_notice.setText(text)
         if not self._release_manual:
@@ -1150,13 +1204,22 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle(t("check_updates"))
         box.setText(text)
-        download = box.addButton(t("download_update"), QMessageBox.ButtonRole.AcceptRole)
+        if can_self_update():
+            primary = box.addButton(t("update_now"), QMessageBox.ButtonRole.AcceptRole)
+        else:
+            primary = box.addButton(t("update_app"), QMessageBox.ButtonRole.AcceptRole)
+        page = box.addButton(t("open_download_page"), QMessageBox.ButtonRole.ActionRole)
         notes = box.addButton(t("release_notes"), QMessageBox.ButtonRole.ActionRole)
         box.addButton(t("close"), QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
-        if clicked is download:
-            QDesktopServices.openUrl(QUrl(str(data.get("exe_url") or EXE_URL)))
+        if clicked is primary:
+            if can_self_update():
+                self._start_self_update()
+            else:
+                self._open_download_page()
+        elif clicked is page:
+            self._open_download_page()
         elif clicked is notes:
             QDesktopServices.openUrl(QUrl(str(data.get("notes_url") or NOTES_URL)))
 
@@ -1252,6 +1315,8 @@ class MainWindow(QMainWindow):
             self.discover_worker.wait(2000)
         if self.release_worker and self.release_worker.isRunning():
             self.release_worker.wait(2500)
+        if self.self_update_worker and self.self_update_worker.isRunning():
+            self.self_update_worker.wait(2500)
         if self.update_worker and self.update_worker.isRunning():
             self.update_worker.wait(2500)
         if self.setup_dialog and self.setup_dialog.worker and self.setup_dialog.worker.isRunning():

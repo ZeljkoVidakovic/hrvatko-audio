@@ -38,10 +38,10 @@ def _node_eval(script: str, env: dict[str, str] | None = None) -> str:
 
 class VersionTests(unittest.TestCase):
     def test_version_is_033(self):
-        self.assertEqual(__version__, "0.3.5")
-        self.assertIn('"version": "0.3.5"', (WEB / "package.json").read_text(encoding="utf-8"))
-        self.assertIn('"version": "0.3.5"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
-        self.assertIn('APP_VERSION = "0.3.5"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, "0.3.6")
+        self.assertIn('"version": "0.3.6"', (WEB / "package.json").read_text(encoding="utf-8"))
+        self.assertIn('"version": "0.3.6"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertIn('APP_VERSION = "0.3.6"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
 
 
 class Utf8SpawnTests(unittest.TestCase):
@@ -231,7 +231,7 @@ class DonateCounterTests(unittest.TestCase):
 
 class UpdateOverlayTests(unittest.TestCase):
     def test_version_compare_and_admin_bypass(self):
-        self.assertTrue(is_newer("0.3.5", "0.3.4"))
+        self.assertTrue(is_newer("0.3.6", "0.3.4"))
         self.assertFalse(is_newer("0.3.4", "0.3.4"))
         self.assertFalse(is_newer("0.3.3", "0.3.4"))
         self.assertTrue(admin_bypass_accepted("1102"))
@@ -240,7 +240,7 @@ class UpdateOverlayTests(unittest.TestCase):
         self.assertFalse(admin_bypass_accepted(""))
         self.assertFalse(should_show_update_overlay({"ok": False, "status": "error"}))
         self.assertFalse(should_show_update_overlay({"ok": True, "status": "current", "latest": "0.3.4", "current": "0.3.4"}))
-        self.assertTrue(should_show_update_overlay({"ok": True, "status": "update", "latest": "0.3.5", "current": "0.3.4"}))
+        self.assertTrue(should_show_update_overlay({"ok": True, "status": "update", "latest": "0.3.6", "current": "0.3.4"}))
         self.assertFalse(should_show_update_overlay(None))
 
         from PySide6.QtWidgets import QApplication
@@ -249,7 +249,7 @@ class UpdateOverlayTests(unittest.TestCase):
 
         app = QApplication.instance() or QApplication([])
         overlay = UpdateOverlay()
-        overlay.show_update("0.3.5")
+        overlay.show_update("0.3.6")
         overlay.password.setText("0000")
         overlay._try_unlock()
         self.assertTrue(overlay.isVisible())

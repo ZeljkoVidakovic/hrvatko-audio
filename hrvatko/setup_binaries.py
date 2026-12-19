@@ -30,7 +30,7 @@ YTDLP_DOWNLOAD_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/
 FFMPEG_DOWNLOAD_URL = (
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip"
 )
-USER_AGENT = "HrvatkoMP3Downloader/0.3.5"
+USER_AGENT = "HrvatkoMP3Downloader/0.3.6"
 DOWNLOAD_TIMEOUT_SEC = 180
 WINGET_TIMEOUT_SEC = 300
 YTDLP_WINGET_ID = "yt-dlp.yt-dlp"

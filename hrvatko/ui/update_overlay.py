@@ -8,17 +8,20 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from hrvatko.i18n import t
+from hrvatko.self_update import can_self_update
 from hrvatko.update_gate import admin_bypass_accepted
 
 
 class UpdateOverlay(QWidget):
     update_requested = Signal()
+    open_download_page = Signal()
     unlocked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -43,6 +46,10 @@ class UpdateOverlay(QWidget):
             QLabel#updateOverlayBody {
                 color: #c5cad6;
                 font-size: 13px;
+            }
+            QLabel#updateOverlayStatus {
+                color: #9aa3b5;
+                font-size: 12px;
             }
             QLabel#updateOverlayError {
                 color: #ff6b7a;
@@ -70,6 +77,19 @@ class UpdateOverlay(QWidget):
         self.update_btn.setObjectName("primaryButton")
         self.update_btn.clicked.connect(self.update_requested.emit)
         layout.addWidget(self.update_btn)
+        self.page_btn = QPushButton()
+        self.page_btn.clicked.connect(self.open_download_page.emit)
+        layout.addWidget(self.page_btn)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.hide()
+        layout.addWidget(self.progress)
+        self.status = QLabel()
+        self.status.setObjectName("updateOverlayStatus")
+        self.status.setWordWrap(True)
+        self.status.hide()
+        layout.addWidget(self.status)
         self.admin_label = QLabel()
         self.admin_label.setObjectName("mutedLabel")
         layout.addWidget(self.admin_label)
@@ -89,30 +109,66 @@ class UpdateOverlay(QWidget):
         layout.addWidget(self.error)
         outer.addWidget(card, 0, Qt.AlignmentFlag.AlignCenter)
         self._version = ""
+        self._busy = False
+        self._status_key = ""
         self.hide()
         self.retranslate()
 
     def retranslate(self) -> None:
         self.title.setText(t("update_overlay_title"))
         self.body.setText(t("update_overlay_body", version=self._version or "?"))
-        self.update_btn.setText(t("update_app"))
+        self.update_btn.setText(t("update_now") if can_self_update() else t("update_app"))
+        self.page_btn.setText(t("open_download_page"))
         self.admin_label.setText(t("admin_override"))
         self.password.setPlaceholderText(t("admin_password"))
         self.unlock_btn.setText(t("admin_unlock"))
-        if self.error.isVisible():
-            self.error.setText(t("admin_wrong_password"))
+        if self._status_key:
+            self.status.setText(t(self._status_key))
+        if self.error.isVisible() and not self._busy:
+            current = self.error.text()
+            if current in {t("admin_wrong_password"), "That password is incorrect.", "Lozinka nije ispravna."}:
+                self.error.setText(t("admin_wrong_password"))
 
     def show_update(self, version: str) -> None:
         self._version = version
         self.password.clear()
         self.error.hide()
+        self.set_busy(False)
         self.retranslate()
         self._cover_parent()
         self.show()
         self.raise_()
         self.password.setFocus()
 
+    def set_busy(self, busy: bool) -> None:
+        self._busy = bool(busy)
+        self.update_btn.setEnabled(not self._busy)
+        self.page_btn.setEnabled(not self._busy)
+        self.password.setEnabled(not self._busy)
+        self.unlock_btn.setEnabled(not self._busy)
+        self.progress.setVisible(self._busy)
+        self.status.setVisible(self._busy)
+        if not self._busy:
+            self.progress.setValue(0)
+            self._status_key = ""
+            self.status.clear()
+
+    def set_progress(self, percent: int, status_key: str) -> None:
+        self._busy = True
+        self.progress.show()
+        self.status.show()
+        self.progress.setValue(max(0, min(100, int(percent))))
+        self._status_key = status_key
+        self.status.setText(t(status_key) if status_key else "")
+
+    def show_error(self, message: str) -> None:
+        self.set_busy(False)
+        self.error.setText(message)
+        self.error.show()
+
     def _try_unlock(self) -> None:
+        if self._busy:
+            return
         if admin_bypass_accepted(self.password.text()):
             self.error.hide()
             self.hide()

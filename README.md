@@ -12,7 +12,7 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 - YouTube sign-in through a dedicated Edge or Chrome profile. The desktop app exports cookies through the browser DevTools protocol into `cookies.txt`, because Windows Chrome and Edge lock and encrypt their cookie database. The web app uses a per-visitor `cookies.txt` upload instead of a server-side browser.
 - Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
 - Remove a track with the row `×`, or on the desktop with Delete, right-click, or Remove Selected. Removing a download cancels that track and frees its slot
-- Check for Updates against the GitHub release on the desktop app, and download the Windows `.exe`
+- Check for Updates against the GitHub release on the desktop app, with one-click in-place updates for the installed and portable Windows builds
 - Queue summary shows estimated playlist size, then exact sizes as files finish
 - Clear failed removes only failed rows; queue tables sort by Title, Progress, and Status
 - Donate / Support shows copyable IBAN payment details and the contact email
@@ -82,13 +82,14 @@ The last output folder and other options are stored in:
 
 Keep concurrency at 1–2 and leave the default 2.5 second delay for large playlists.
 
-## Download the Windows .exe
+## Download the Windows app
 
-The newest automated build is always available here:
+The newest automated builds are always available here:
 
-https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/latest/HrvatkoMP3Downloader.exe
+- Installer (per-user, no admin prompt): https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/latest/HrvatkoMP3Downloader-Setup.exe
+- Portable executable: https://github.com/ZeljkoVidakovic/hrvatko-audio/releases/download/latest/HrvatkoMP3Downloader.exe
 
-Versioned builds are published from `v*` tags on the [Releases](https://github.com/ZeljkoVidakovic/hrvatko-audio/releases) page.
+Versioned builds are published from `v*` tags on the [Releases](https://github.com/ZeljkoVidakovic/hrvatko-audio/releases) page. The installer writes to `%LOCALAPPDATA%\HrvatkoDownloader` and keeps `%LOCALAPPDATA%\HrvatkoDownloader\bin` (`yt-dlp` and FFmpeg) across upgrades.
 
 yt-dlp and FFmpeg are **not** bundled. Keep `yt-dlp.exe` and `ffmpeg.exe` on PATH, put them next to `HrvatkoMP3Downloader.exe`, or point Settings at those files after launching the packaged app.
 
@@ -107,9 +108,9 @@ That runs:
 pyinstaller --noconfirm --clean build_windows.spec
 ```
 
-The executable is written to `dist\HrvatkoMP3Downloader.exe`.
+The executable is written to `dist\HrvatkoMP3Downloader.exe`. Compile `installer\hrvatko.iss` with Inno Setup 6 to produce `dist\HrvatkoMP3Downloader-Setup.exe`.
 
-GitHub Actions builds this `.exe` on every push to `main`, on `v*` tags, and on manual workflow runs.
+GitHub Actions builds both Windows files on every push to `main`, on `v*` tags, and on manual workflow runs.
 
 ## Project layout
 
