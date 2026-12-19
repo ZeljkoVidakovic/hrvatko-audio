@@ -1,8 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { checkBinaries } from "@/lib/binaries";
+import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
+import {
+  looksLikePlaylist,
+  routeKind,
+  sanitizeFolderName,
+  tabNeedsCloseConfirm,
+  tabVisualState,
+} from "@/lib/queues";
 import {
   downloadArgs,
   ensureDir,
@@ -18,108 +26,182 @@ import {
   type Track,
 } from "@/lib/ytdlp";
 
-type QueueState = {
+type TabState = {
+  id: string;
+  kind: "singles" | "playlist";
+  name: string;
   tracks: Track[];
-  logs: string[];
   running: boolean;
   paused: boolean;
   stopping: boolean;
+  stoppedByUser: boolean;
+};
+
+type SessionState = {
+  sid: string;
+  tabs: TabState[];
+  logs: string[];
   format: AudioFormat;
   browser: CookieBrowser;
   useArchive: boolean;
   delaySeconds: number;
   concurrency: number;
   outputDir: string;
+  cookiesFile: string;
   active: Map<string, ChildProcess>;
 };
 
 const MAX_URLS = 20;
-const MAX_TRACKS = 100;
+const MAX_TRACKS = 200;
 const MAX_LOGS = 500;
+const SINGLES_ID = "singles";
 
-function createState(): QueueState {
-  const outputDir = join(tmpdir(), "hrvatko-web");
+const globalStore = globalThis as typeof globalThis & { __hrvatkoSessions?: Map<string, SessionState> };
+
+function sessions(): Map<string, SessionState> {
+  if (!globalStore.__hrvatkoSessions) globalStore.__hrvatkoSessions = new Map();
+  return globalStore.__hrvatkoSessions;
+}
+
+function createSession(sid: string): SessionState {
+  const outputDir = join(tmpdir(), "hrvatko-web", sid);
   ensureDir(outputDir);
   return {
-    tracks: [],
+    sid,
+    tabs: [{ id: SINGLES_ID, kind: "singles", name: "Singles", tracks: [], running: false, paused: false, stopping: false, stoppedByUser: false }],
     logs: [],
-    running: false,
-    paused: false,
-    stopping: false,
     format: "mp3",
     browser: "none",
     useArchive: true,
     delaySeconds: 2.5,
     concurrency: 2,
     outputDir,
+    cookiesFile: "",
     active: new Map(),
   };
 }
 
-const globalStore = globalThis as typeof globalThis & { __hrvatkoQueue?: QueueState };
-
-function state(): QueueState {
-  if (!globalStore.__hrvatkoQueue) globalStore.__hrvatkoQueue = createState();
-  return globalStore.__hrvatkoQueue;
+function state(sid: string): SessionState {
+  const store = sessions();
+  const existing = store.get(sid);
+  if (existing) return existing;
+  const created = createSession(sid);
+  store.set(sid, created);
+  return created;
 }
 
-function log(line: string) {
-  const queue = state();
-  queue.logs.push(line);
-  if (queue.logs.length > MAX_LOGS) queue.logs.splice(0, queue.logs.length - MAX_LOGS);
+function log(session: SessionState, line: string) {
+  session.logs.push(line);
+  if (session.logs.length > MAX_LOGS) session.logs.splice(0, session.logs.length - MAX_LOGS);
 }
 
-export function snapshot() {
-  const queue = state();
+function allTracks(session: SessionState): Track[] {
+  return session.tabs.flatMap((tab) => tab.tracks);
+}
+
+function findTab(session: SessionState, tabId: string): TabState | undefined {
+  return session.tabs.find((tab) => tab.id === tabId);
+}
+
+function findTrack(session: SessionState, trackId: string): { tab: TabState; track: Track } | null {
+  for (const tab of session.tabs) {
+    const track = tab.tracks.find((item) => item.id === trackId);
+    if (track) return { tab, track };
+  }
+  return null;
+}
+
+function signedIn(session: SessionState): boolean {
+  return Boolean(session.cookiesFile && existsSync(session.cookiesFile));
+}
+
+function cookieBrowser(session: SessionState): CookieBrowser {
+  return session.cookiesFile ? "none" : session.browser;
+}
+
+export function snapshot(sid: string) {
+  const session = state(sid);
   const binaries = checkBinaries();
-  const done = queue.tracks.filter((track) => track.status === "Done").length;
-  const failed = queue.tracks.filter((track) => track.status === "Failed").length;
-  const active = queue.tracks.filter((track) =>
+  const tracks = allTracks(session);
+  const done = tracks.filter((track) => track.status === "Done").length;
+  const failed = tracks.filter((track) => track.status === "Failed").length;
+  const active = tracks.filter((track) =>
     ["Downloading", "Retrying (fallback)", "Converting"].includes(track.status),
   ).length;
   const progress =
-    queue.tracks.length === 0
+    tracks.length === 0
       ? 0
-      : Math.round(
-          queue.tracks.reduce((sum, track) => sum + (track.status === "Done" ? 100 : track.progress), 0) /
-            queue.tracks.length,
-        );
+      : Math.round(tracks.reduce((sum, track) => sum + (track.status === "Done" ? 100 : track.progress), 0) / tracks.length);
   return {
     binaries,
-    tracks: queue.tracks.map((track) => ({
-      ...track,
-      filePath: undefined,
-      downloadUrl: track.status === "Done" && track.filePath ? `/api/files/${track.id}` : "",
+    signedIn: signedIn(session),
+    tabs: session.tabs.map((tab) => ({
+      id: tab.id,
+      kind: tab.kind,
+      name: tab.name,
+      running: tab.running,
+      paused: tab.paused,
+      state: tabVisualState(tab.tracks, tab.running, tab.stoppedByUser && !tab.running),
+      tracks: tab.tracks.map((track) => ({
+        ...track,
+        filePath: undefined,
+        downloadUrl: track.status === "Done" && track.filePath ? `/api/files/${track.id}` : "",
+      })),
     })),
-    logs: queue.logs,
-    running: queue.running,
-    paused: queue.paused,
-    format: queue.format,
-    browser: queue.browser,
-    useArchive: queue.useArchive,
-    summary: { done, failed, active, total: queue.tracks.length, progress },
+    logs: session.logs,
+    running: session.tabs.some((tab) => tab.running),
+    format: session.format,
+    browser: session.browser,
+    useArchive: session.useArchive,
+    concurrency: session.concurrency,
+    summary: { done, failed, active, total: tracks.length, progress },
   };
 }
 
-export async function addUrls(urls: string[], browser: CookieBrowser) {
+function playlistTab(session: SessionState, title: string): TabState {
+  const key = sanitizeFolderName(title || "Playlist").toLowerCase();
+  const existing = session.tabs.find(
+    (tab) => tab.kind === "playlist" && sanitizeFolderName(tab.name).toLowerCase() === key,
+  );
+  if (existing) return existing;
+  const tab: TabState = {
+    id: crypto.randomUUID(),
+    kind: "playlist",
+    name: title || "Playlist",
+    tracks: [],
+    running: false,
+    paused: false,
+    stopping: false,
+    stoppedByUser: false,
+  };
+  session.tabs.push(tab);
+  return tab;
+}
+
+export async function addUrls(sid: string, urls: string[]) {
   if (urls.length === 0) throw new Error("Paste one or more YouTube song or playlist URLs.");
   if (urls.length > MAX_URLS) throw new Error(`Add at most ${MAX_URLS} URLs at a time.`);
   const binaries = checkBinaries();
   if (!binaries.ytdlp) throw new Error(binaries.message || "yt-dlp is not available.");
-  const queue = state();
-  queue.browser = browser;
+  const session = state(sid);
   let added = 0;
   for (const url of urls) {
-    log(`Resolving ${url}`);
+    log(session, `Resolving ${url}`);
     let tracks: Track[] = [];
     let output = "";
     for (const extractorArgs of [undefined, "youtube:player_client=default,web,android"]) {
-      const result = await runCapture(binaries.ytdlp, expandArgs(url, browser, extractorArgs));
+      const result = await runCapture(
+        binaries.ytdlp,
+        expandArgs(url, cookieBrowser(session), extractorArgs, session.cookiesFile),
+      );
       output = `${result.stdout}\n${result.stderr}`;
       tracks = tracksFromDump(result.stdout, url);
       if (tracks.length) break;
+      const error = lastError(output);
+      if (classifyError(error) === "private" || classifyError(error) === "unavailable") break;
     }
     if (!tracks.length) {
+      const error = lastError(output) || "Could not read any tracks from this URL.";
       const failed: Track = {
         id: crypto.randomUUID(),
         title: url,
@@ -131,162 +213,239 @@ export async function addUrls(urls: string[], browser: CookieBrowser) {
         speed: "",
         eta: "",
         status: "Failed",
-        error: lastError(output) || "Could not read any tracks from this URL.",
+        error: classifyError(error) === "auth" && !signedIn(session) ? `${error} — Sign in to YouTube in Settings` : error,
+        failLabel: shortStatus(error),
         fileName: "",
         filePath: "",
+        tabId: SINGLES_ID,
       };
-      queue.tracks.push(failed);
-      log(failed.error);
+      session.tabs[0].tracks.push(failed);
+      log(session, failed.error);
       continue;
     }
+    const kind = routeKind(url, tracks);
+    const tab =
+      kind === "playlist"
+        ? playlistTab(session, tracks.find((track) => track.playlistTitle)?.playlistTitle || "Playlist")
+        : session.tabs[0];
     for (const track of tracks) {
-      if (queue.tracks.length >= MAX_TRACKS) {
+      if (allTracks(session).length >= MAX_TRACKS) {
         throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
       }
       const safeUrl = track.url.startsWith("https://") ? track.url : url;
-      queue.tracks.push({ ...track, url: safeUrl, quality: FORMAT_LABELS[queue.format] });
+      tab.tracks.push({ ...track, url: safeUrl, quality: FORMAT_LABELS[session.format], tabId: tab.id });
       added += 1;
     }
-    log(`Queued ${tracks.length} track(s) from ${url}`);
+    log(session, `Queued ${tracks.length} track(s) from ${url}`);
   }
-  return { added, snapshot: snapshot() };
+  session.tabs = session.tabs.filter((tab) => tab.kind === "singles" || tab.tracks.length > 0);
+  return { added, snapshot: snapshot(sid) };
 }
 
-export function configure(options: {
-  format?: AudioFormat;
-  browser?: CookieBrowser;
-  useArchive?: boolean;
-}) {
-  const queue = state();
+export function configure(
+  sid: string,
+  options: { format?: AudioFormat; browser?: CookieBrowser; useArchive?: boolean; concurrency?: number },
+) {
+  const session = state(sid);
   if (options.format) {
-    queue.format = options.format;
-    for (const track of queue.tracks) {
-      if (track.status === "Queued" && (!track.quality || Object.values(FORMAT_LABELS).includes(track.quality))) {
-        track.quality = FORMAT_LABELS[options.format];
-      }
+    session.format = options.format;
+    for (const track of allTracks(session)) {
+      if (track.status === "Queued") track.quality = FORMAT_LABELS[options.format];
     }
   }
-  if (options.browser) queue.browser = options.browser;
-  if (typeof options.useArchive === "boolean") queue.useArchive = options.useArchive;
-  return snapshot();
+  if (options.browser) session.browser = options.browser;
+  if (typeof options.useArchive === "boolean") session.useArchive = options.useArchive;
+  if (typeof options.concurrency === "number") {
+    session.concurrency = Math.max(1, Math.min(4, Math.round(options.concurrency)));
+  }
+  return snapshot(sid);
 }
 
-export function startQueue() {
-  const queue = state();
+export function startTab(sid: string, tabId: string) {
+  const session = state(sid);
   const binaries = checkBinaries();
   if (!binaries.ok) throw new Error(binaries.message);
-  if (queue.running) throw new Error("A download queue is already running.");
-  const pending = queue.tracks.filter((track) => track.status === "Queued" || track.status === "Failed");
-  if (!pending.length) throw new Error("Add songs to the queue first.");
+  const tab = findTab(session, tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  if (tab.running) throw new Error("This tab is already downloading.");
+  const pending = tab.tracks.filter((track) => track.status === "Queued" || track.status === "Failed");
+  if (!pending.length) throw new Error("Add songs to this tab first.");
   for (const track of pending) {
     track.status = "Queued";
     track.error = "";
+    track.failLabel = "";
     track.progress = 0;
     track.speed = "";
     track.eta = "";
   }
-  queue.running = true;
-  queue.paused = false;
-  queue.stopping = false;
-  pump();
-  return snapshot();
+  tab.running = true;
+  tab.paused = false;
+  tab.stopping = false;
+  tab.stoppedByUser = false;
+  pump(session);
+  return snapshot(sid);
 }
 
-export function pauseQueue() {
-  const queue = state();
-  if (!queue.running) return snapshot();
-  queue.paused = true;
-  log("Paused. Current downloads will finish, then the queue will wait.");
-  return snapshot();
+export function pauseTab(sid: string, tabId: string) {
+  const tab = findTab(state(sid), tabId);
+  if (!tab?.running) return snapshot(sid);
+  tab.paused = !tab.paused;
+  log(state(sid), tab.paused ? "Paused. Current downloads will finish, then the queue will wait." : "Resumed.");
+  if (!tab.paused) pump(state(sid));
+  return snapshot(sid);
 }
 
-export function resumeQueue() {
-  const queue = state();
-  if (!queue.running) return snapshot();
-  queue.paused = false;
-  log("Resumed.");
-  pump();
-  return snapshot();
-}
-
-export function stopQueue() {
-  const queue = state();
-  queue.stopping = true;
-  queue.paused = false;
-  for (const child of queue.active.values()) {
-    child.kill("SIGTERM");
+export function stopTab(sid: string, tabId: string) {
+  const session = state(sid);
+  const tab = findTab(session, tabId);
+  if (!tab) return snapshot(sid);
+  tab.stopping = true;
+  tab.stoppedByUser = true;
+  tab.paused = false;
+  for (const track of tab.tracks) {
+    session.active.get(track.id)?.kill("SIGTERM");
   }
-  log("Stopping downloads...");
-  maybeIdle();
-  return snapshot();
+  log(session, "Stopping downloads...");
+  maybeIdle(session, tab);
+  return snapshot(sid);
 }
 
-export function retryFailed() {
-  const queue = state();
-  if (queue.running) throw new Error("Stop or wait for the queue before retrying.");
-  const failed = queue.tracks.filter((track) => track.status === "Failed");
+export function retryTab(sid: string, tabId: string) {
+  const tab = findTab(state(sid), tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  if (tab.running) throw new Error("Stop or wait for this tab before retrying.");
+  const failed = tab.tracks.filter((track) => track.status === "Failed");
   if (!failed.length) throw new Error("There are no failed tracks to retry.");
   for (const track of failed) {
     track.status = "Queued";
     track.error = "";
+    track.failLabel = "";
     track.progress = 0;
   }
-  return startQueue();
+  return startTab(sid, tabId);
 }
 
-export function clearCompleted() {
-  const queue = state();
-  if (queue.running) throw new Error("Stop or wait for the queue before clearing.");
-  queue.tracks = queue.tracks.filter((track) => track.status !== "Done");
-  return snapshot();
+export function clearTab(sid: string, tabId: string) {
+  const tab = findTab(state(sid), tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  if (tab.running) throw new Error("Stop or wait for this tab before clearing.");
+  tab.tracks = tab.tracks.filter((track) => track.status !== "Done");
+  tab.stoppedByUser = false;
+  return snapshot(sid);
 }
 
-export function resolveDownload(trackId: string): { path: string; fileName: string } | null {
+export async function closeTab(sid: string, tabId: string, deleteFiles: boolean) {
+  const session = state(sid);
+  const tab = findTab(session, tabId);
+  if (!tab || tab.kind === "singles") throw new Error("The Singles tab cannot be closed.");
+  if (tabNeedsCloseConfirm(tab.tracks) || tab.running) {
+    tab.stopping = true;
+    tab.stoppedByUser = true;
+    for (const track of tab.tracks) session.active.get(track.id)?.kill("SIGTERM");
+    const deadline = Date.now() + 6000;
+    while ([...session.active.keys()].some((id) => tab.tracks.some((track) => track.id === id)) && Date.now() < deadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+    }
+    await new Promise((resolveWait) => setTimeout(resolveWait, 400));
+  }
+  if (deleteFiles) {
+    const root = resolve(session.outputDir);
+    const folder = resolve(root, sanitizeFolderName(tab.name));
+    if (folder !== root && folder.startsWith(root + sep) && existsSync(folder)) {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+  session.tabs = session.tabs.filter((item) => item.id !== tabId);
+  return snapshot(sid);
+}
+
+export function saveCookies(sid: string, text: string) {
+  const session = state(sid);
+  const cleaned = text.replace(/^\uFEFF/, "");
+  if (!cleaned.includes("\t") && !cleaned.toLowerCase().includes("youtube") && !cleaned.toLowerCase().includes("google")) {
+    throw new Error("Upload a Netscape cookies.txt file exported for YouTube.");
+  }
+  if (cleaned.length > 1_000_000) throw new Error("The cookies file is too large.");
+  mkdirSync(session.outputDir, { recursive: true });
+  const path = join(session.outputDir, "cookies.txt");
+  writeFileSync(path, cleaned, "utf8");
+  session.cookiesFile = path;
+  session.browser = "none";
+  return snapshot(sid);
+}
+
+export function clearCookies(sid: string) {
+  const session = state(sid);
+  if (session.cookiesFile && existsSync(session.cookiesFile)) rmSync(session.cookiesFile, { force: true });
+  session.cookiesFile = "";
+  return snapshot(sid);
+}
+
+export async function testSignIn(sid: string): Promise<{ ok: boolean; message: string; snapshot: ReturnType<typeof snapshot> }> {
+  const session = state(sid);
+  const binaries = checkBinaries();
+  if (!binaries.ytdlp) throw new Error(binaries.message || "yt-dlp is not available.");
+  const args = [
+    "--skip-download",
+    "--no-warnings",
+    "--print",
+    "%(id)s",
+    ...(session.cookiesFile ? ["--cookies", session.cookiesFile] : []),
+    "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+  ];
+  const result = await runCapture(binaries.ytdlp, args, 45000);
+  const output = `${result.stdout}\n${result.stderr}`.trim();
+  const ok = result.code === 0 && Boolean(result.stdout.trim());
+  return { ok, message: output || `yt-dlp exited with code ${result.code}`, snapshot: snapshot(sid) };
+}
+
+export function resolveDownload(sid: string, trackId: string): { path: string; fileName: string } | null {
   if (!/^[0-9a-f-]{36}$/i.test(trackId)) return null;
-  const track = state().tracks.find((item) => item.id === trackId);
-  if (!track || track.status !== "Done" || !track.filePath) return null;
-  const outputRoot = realpathSync(state().outputDir);
+  const found = findTrack(state(sid), trackId);
+  if (!found || found.track.status !== "Done" || !found.track.filePath) return null;
+  const outputRoot = realpathSync(state(sid).outputDir);
   let resolved: string;
   try {
-    resolved = realpathSync(track.filePath);
+    resolved = realpathSync(found.track.filePath);
   } catch {
     return null;
   }
   if (resolved !== outputRoot && !resolved.startsWith(outputRoot + sep)) return null;
-  return { path: resolved, fileName: track.fileName || basename(resolved) };
+  return { path: resolved, fileName: found.track.fileName || basename(resolved) };
 }
 
-function pump() {
-  const queue = state();
-  if (!queue.running || queue.paused || queue.stopping) {
-    maybeIdle();
-    return;
-  }
-  const pending = queue.tracks.filter(
-    (track) => track.status === "Queued" && !queue.active.has(track.id),
-  );
-  while (pending.length && queue.active.size < queue.concurrency && !queue.paused && !queue.stopping) {
-    const track = pending.shift();
-    if (!track) break;
-    void downloadTrack(track);
-  }
-  maybeIdle();
+function activeCount(session: SessionState): number {
+  return session.active.size;
 }
 
-function maybeIdle() {
-  const queue = state();
-  if (queue.active.size) return;
-  if (queue.stopping || (queue.running && !queue.paused && !queue.tracks.some((track) => track.status === "Queued"))) {
-    queue.running = false;
-    queue.stopping = false;
-    log("Queue finished.");
-  } else if (queue.paused && !queue.active.size) {
-    log("Queue paused.");
+function pump(session: SessionState) {
+  for (const tab of session.tabs) {
+    if (!tab.running || tab.paused || tab.stopping) {
+      maybeIdle(session, tab);
+      continue;
+    }
+    const pending = tab.tracks.filter((track) => track.status === "Queued" && !session.active.has(track.id));
+    while (pending.length && activeCount(session) < session.concurrency && !tab.paused && !tab.stopping) {
+      const track = pending.shift();
+      if (!track) break;
+      void downloadTrack(session, tab, track);
+    }
+    maybeIdle(session, tab);
   }
 }
 
-async function downloadTrack(track: Track) {
-  const queue = state();
+function maybeIdle(session: SessionState, tab: TabState) {
+  const tabActive = tab.tracks.some((track) => session.active.has(track.id));
+  if (tabActive) return;
+  if (tab.stopping || (tab.running && !tab.paused && !tab.tracks.some((track) => track.status === "Queued"))) {
+    tab.running = false;
+    tab.stopping = false;
+    log(session, `${tab.kind === "singles" ? "Singles" : tab.name} finished.`);
+    pump(session);
+  }
+}
+
+async function downloadTrack(session: SessionState, tab: TabState, track: Track) {
   const binaries = checkBinaries();
   if (!binaries.ytdlp || !binaries.ffmpeg) {
     track.status = "Failed";
@@ -295,89 +454,103 @@ async function downloadTrack(track: Track) {
   }
   let last = "Download failed.";
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (queue.stopping) {
+    if (tab.stopping) {
       track.status = "Queued";
       return;
     }
     track.status = attempt === 0 ? "Downloading" : "Retrying (fallback)";
-    if (attempt > 0) log(`Retrying ${track.title} with fallback ${attempt + 1}/3`);
-    const result = await runDownload(track, binaries.ytdlp, binaries.ffmpeg, true, attempt);
+    if (attempt > 0) log(session, `Retrying ${track.title} with fallback ${attempt + 1}/3`);
+    const result = await runDownload(session, track, binaries.ytdlp, binaries.ffmpeg, true, attempt);
     if (result.stopped) {
       track.status = "Queued";
-      maybeIdle();
+      maybeIdle(session, tab);
+      pump(session);
       return;
     }
     if (result.ok) {
       track.status = "Done";
       track.progress = 100;
       track.error = result.note;
-      scheduleNext(result.note !== "Already in archive");
+      scheduleNext(session, result.note !== "Already in archive");
       return;
     }
     last = result.error;
     if (looksLikeThumbnailFailure(result.output)) {
-      log(`Thumbnail embedding failed for ${track.title}; retrying without thumbnail.`);
-      const retry = await runDownload(track, binaries.ytdlp, binaries.ffmpeg, false, attempt);
+      log(session, `Thumbnail embedding failed for ${track.title}; retrying without thumbnail.`);
+      const retry = await runDownload(session, track, binaries.ytdlp, binaries.ffmpeg, false, attempt);
       if (retry.stopped) {
         track.status = "Queued";
-        maybeIdle();
+        maybeIdle(session, tab);
+        pump(session);
         return;
       }
       if (retry.ok) {
         track.status = "Done";
         track.progress = 100;
         track.error = "Saved without thumbnail";
-        scheduleNext(true);
+        scheduleNext(session, true);
         return;
       }
       last = retry.error;
     }
+    if (!shouldRetry(last, signedIn(session))) break;
   }
   track.status = "Failed";
-  track.error = last;
-  scheduleNext(false);
+  track.failLabel = shortStatus(last);
+  if (classifyError(last) === "auth" && !signedIn(session)) {
+    track.error = `${last} — Sign in to YouTube in Settings`;
+  } else if (chromeCookieProblem(last) && (session.browser === "chrome" || session.browser === "edge")) {
+    track.error = `${last} — System Chrome or Edge locked its cookies. Upload cookies.txt in Settings.`;
+  } else {
+    track.error = last;
+  }
+  scheduleNext(session, false);
 }
 
-function scheduleNext(delay: boolean) {
-  const queue = state();
-  const wait = delay ? queue.delaySeconds * 1000 : 0;
-  setTimeout(() => pump(), wait);
+function scheduleNext(session: SessionState, delay: boolean) {
+  const wait = delay ? session.delaySeconds * 1000 : 0;
+  setTimeout(() => pump(session), wait);
 }
 
 function runDownload(
+  session: SessionState,
   track: Track,
   ytdlp: string,
   ffmpeg: string,
   embedThumbnail: boolean,
   attempt: number,
 ): Promise<{ ok: boolean; stopped: boolean; error: string; note: string; output: string }> {
-  const queue = state();
+  const tab = findTab(session, track.tabId);
   const args = downloadArgs({
     track,
-    outputDir: queue.outputDir,
+    outputDir: session.outputDir,
     ffmpeg,
-    format: queue.format,
-    browser: queue.browser,
-    useArchive: queue.useArchive,
+    format: session.format,
+    browser: cookieBrowser(session),
+    cookiesFile: session.cookiesFile,
+    useArchive: session.useArchive,
     attempt,
     embedThumbnail,
   });
-  log(`$ ${ytdlp} ${args.join(" ")}`);
+  log(session, `$ ${ytdlp} ${args.join(" ")}`);
   return new Promise((resolvePromise) => {
-    const child = spawn(ytdlp, args, { windowsHide: true });
-    queue.active.set(track.id, child);
+    const child = spawn(ytdlp, args, {
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+    });
+    session.active.set(track.id, child);
     let pending = "";
     let collected = "";
     let finishedPath = "";
     let skipped = false;
     const onChunk = (chunk: Buffer | string) => {
-      pending += String(chunk);
+      pending += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? "";
       for (const line of lines) {
         collected += `${line}\n`;
         if (!line.trim()) continue;
-        log(line);
+        log(session, line);
         const update = parseProgressLine(line);
         if (update.quality) track.quality = update.quality;
         if (update.converting) track.status = "Converting";
@@ -391,8 +564,8 @@ function runDownload(
     child.stdout?.on("data", onChunk);
     child.stderr?.on("data", onChunk);
     child.on("close", (code) => {
-      queue.active.delete(track.id);
-      if (queue.stopping) {
+      session.active.delete(track.id);
+      if (tab?.stopping) {
         resolvePromise({ ok: false, stopped: true, error: "Stopped", note: "", output: collected });
         return;
       }
@@ -401,7 +574,7 @@ function runDownload(
         return;
       }
       if (code === 0) {
-        attachFile(track, finishedPath);
+        attachFile(session, track, finishedPath);
         resolvePromise({ ok: true, stopped: false, error: "", note: "", output: collected });
         return;
       }
@@ -416,9 +589,8 @@ function runDownload(
   });
 }
 
-function attachFile(track: Track, hinted: string) {
-  const queue = state();
-  const candidates = [hinted, hinted.replace(/\.[^.]+$/, `.${queue.format === "original" ? "m4a" : queue.format}`)];
+function attachFile(session: SessionState, track: Track, hinted: string) {
+  const candidates = [hinted, hinted.replace(/\.[^.]+$/, `.${session.format === "original" ? "m4a" : session.format}`)];
   for (const candidate of candidates) {
     if (candidate && existsSync(candidate)) {
       const resolved = resolve(candidate);
@@ -429,12 +601,17 @@ function attachFile(track: Track, hinted: string) {
   }
 }
 
-export async function updateYtdlp(): Promise<string> {
+export async function updateYtdlp(sid: string): Promise<string> {
+  const session = state(sid);
   const binaries = checkBinaries();
   if (!binaries.ytdlp) throw new Error(binaries.message || "yt-dlp is not available.");
-  log(`$ ${binaries.ytdlp} -U`);
+  log(session, `$ ${binaries.ytdlp} -U`);
   const result = await runCapture(binaries.ytdlp, ["-U"], 120000);
   const text = `${result.stdout}\n${result.stderr}`.trim() || "Update finished with no output.";
-  log(text);
+  log(session, text);
   return text;
+}
+
+export function sessionHasPlaylistUrl(url: string): boolean {
+  return looksLikePlaylist(url);
 }

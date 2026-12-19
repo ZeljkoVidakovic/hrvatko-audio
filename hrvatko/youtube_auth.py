@@ -8,6 +8,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from hrvatko.cdp_cookies import (
+    cookies_file_ready,
+    debugging_ready,
+    free_port,
+    has_signed_in_cookies,
+    read_browser_cookies,
+    write_netscape_cookies,
+)
 from hrvatko.config import config_dir
 from hrvatko.procutil import text_kwargs
 
@@ -17,6 +25,10 @@ TEST_VIDEO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
 
 def yt_profile_dir() -> Path:
     return config_dir() / "yt-profile"
+
+
+def cookies_txt_path() -> Path:
+    return config_dir() / "cookies.txt"
 
 
 def find_sign_in_browser(preferred: str = "") -> tuple[str, str] | None:
@@ -32,19 +44,44 @@ def find_sign_in_browser(preferred: str = "") -> tuple[str, str] | None:
     return None
 
 
-def launch_sign_in(browser_exe: str, profile_dir: Path | None = None) -> subprocess.Popen[str]:
+def launch_sign_in(
+    browser_exe: str,
+    profile_dir: Path | None = None,
+    debug_port: int | None = None,
+) -> subprocess.Popen[str]:
     profile = profile_dir or yt_profile_dir()
     profile.mkdir(parents=True, exist_ok=True)
+    port = debug_port or free_port()
     command = [
         browser_exe,
         f"--user-data-dir={profile}",
+        f"--remote-debugging-port={port}",
+        "--remote-debugging-address=127.0.0.1",
+        "--remote-allow-origins=*",
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",
         SIGN_IN_URL,
     ]
-    # Keep the process attached so the app can wait until the user closes the window.
-    return subprocess.Popen(command)
+    proc = subprocess.Popen(command)
+    proc.debug_port = port  # type: ignore[attr-defined]
+    return proc
+
+
+def export_sign_in_cookies(port: int, dest: Path | None = None) -> tuple[bool, str]:
+    if not debugging_ready(port):
+        return False, "The sign-in browser is not ready yet."
+    try:
+        cookies = read_browser_cookies(port)
+    except OSError as exc:
+        return False, str(exc)
+    if not has_signed_in_cookies(cookies):
+        return False, "YouTube sign-in cookies were not found yet."
+    path = dest or cookies_txt_path()
+    count = write_netscape_cookies(path, cookies)
+    if count <= 0:
+        return False, "No Google or YouTube cookies were exported."
+    return True, str(path)
 
 
 def profile_has_session(profile_dir: Path | None = None) -> bool:
@@ -62,6 +99,9 @@ def clear_app_session(profile_dir: Path | None = None) -> None:
     profile = profile_dir or yt_profile_dir()
     if profile.exists():
         shutil.rmtree(profile, ignore_errors=True)
+    cookies = cookies_txt_path()
+    if cookies.exists():
+        cookies.unlink(missing_ok=True)
 
 
 def cookie_spec(config: dict) -> tuple[str, str]:
@@ -71,10 +111,8 @@ def cookie_spec(config: dict) -> tuple[str, str]:
         path = str(config.get("cookies_file") or "").strip()
         return "none", path
     if mode == "app":
-        browser = str(config.get("youtube_browser") or "edge")
-        if browser not in {"edge", "chrome"}:
-            browser = "edge"
-        return f"{browser}:{yt_profile_dir()}", ""
+        path = cookies_txt_path()
+        return "none", str(path) if path.is_file() else ""
     if mode == "system":
         browser = str(config.get("cookies_browser") or "none")
         if browser in {"chrome", "edge", "firefox"}:
@@ -89,10 +127,23 @@ def cookie_spec(config: dict) -> tuple[str, str]:
 def signed_in(config: dict) -> bool:
     browser, cookies_file = cookie_spec(config)
     if cookies_file:
-        return Path(cookies_file).is_file()
-    if browser.startswith(("edge:", "chrome:")):
-        return profile_has_session()
+        return cookies_file_ready(Path(cookies_file)) or Path(cookies_file).is_file()
     return browser in {"chrome", "edge", "firefox"}
+
+
+def chrome_cookie_problem(message: str) -> bool:
+    lowered = (message or "").lower()
+    needles = (
+        "could not copy",
+        "database is locked",
+        "failed to decrypt",
+        "app-bound",
+        "app bound",
+        "unable to decrypt",
+        "permission denied",
+        "cookies database",
+    )
+    return any(needle in lowered for needle in needles)
 
 
 def test_sign_in(ytdlp_cmd: list[str], config: dict, timeout: int = 45) -> tuple[bool, str]:

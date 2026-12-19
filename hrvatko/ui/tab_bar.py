@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QRect, QVariantAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QRect, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QTabBar
 
@@ -16,12 +16,16 @@ STATE_COLORS = {
 
 
 class StatusTabBar(QTabBar):
+    close_requested = Signal(int)
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._states: dict[int, str] = {}
         self._pulse = 0.0
+        self._hover = -1
         self.setExpanding(False)
         self.setDrawBase(False)
+        self.setMouseTracking(True)
         self.setElideMode(Qt.TextElideMode.ElideRight)
         self._anim = QVariantAnimation(self)
         self._anim.setStartValue(0.0)
@@ -58,7 +62,7 @@ class StatusTabBar(QTabBar):
     def tabSizeHint(self, index: int):  # noqa: N802
         size = super().tabSizeHint(index)
         size.setHeight(max(size.height(), 32))
-        size.setWidth(size.width() + 16)
+        size.setWidth(size.width() + 28)
         return size
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -74,8 +78,8 @@ class StatusTabBar(QTabBar):
             painter.drawRoundedRect(rect, 6, 6)
             painter.setPen(text)
             text_rect = QRect(rect)
-            if self.tabsClosable() and index != 0:
-                text_rect.adjust(8, 0, -18, 0)
+            if index != 0:
+                text_rect.adjust(8, 0, -22, 0)
             else:
                 text_rect.adjust(8, 0, -8, 0)
             painter.drawText(
@@ -83,7 +87,32 @@ class StatusTabBar(QTabBar):
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                 self.tabText(index),
             )
+            if index != 0 and index == self._hover:
+                painter.setPen(QColor("#e8eaef"))
+                painter.drawText(self._close_rect(index), int(Qt.AlignmentFlag.AlignCenter), "×")
         painter.end()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        self._hover = self.tabAt(event.position().toPoint())
+        self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            index = self.tabAt(event.position().toPoint())
+            if index > 0 and self._close_rect(index).contains(event.position().toPoint()):
+                self.close_requested.emit(index)
+                return
+        super().mousePressEvent(event)
+
+    def _close_rect(self, index: int) -> QRect:
+        rect = self.tabRect(index).adjusted(2, 3, -2, -2)
+        return QRect(rect.right() - 20, rect.top(), 18, rect.height())
 
     def _colors(self, index: int, state: str) -> tuple[QColor, QColor, QColor]:
         selected = index == self.currentIndex()

@@ -1,9 +1,6 @@
-import { pauseQueue, resumeQueue, snapshot } from "@/lib/jobs";
-import { refuseCrossSiteWrite } from "@/lib/security";
+import { pauseTab } from "@/lib/jobs";
+import { tabAction } from "@/lib/tab-action";
 
 export async function POST(request: Request) {
-  const blocked = refuseCrossSiteWrite(request);
-  if (blocked) return blocked;
-  const current = snapshot();
-  return Response.json(current.paused ? resumeQueue() : pauseQueue());
+  return tabAction(request, (sid, tabId) => pauseTab(sid, tabId));
 }

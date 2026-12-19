@@ -8,7 +8,8 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 
 - Multi-line URL box, a permanent Singles / Pojedinačno tab, and a separate tab for each playlist
 - Parallel playlist and single-song queues, with a global concurrent-download limit
-- YouTube sign-in through a dedicated Edge or Chrome profile, plus system browser cookies or a cookies.txt file
+- YouTube sign-in through a dedicated Edge or Chrome profile. The desktop app exports cookies through the browser DevTools protocol into `cookies.txt`, because Windows Chrome and Edge lock and encrypt their cookie database. The web app uses a per-visitor `cookies.txt` upload instead of a server-side browser.
+- Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
 - English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately
 - Output formats: **MP3 (320 kbps / best VBR)** (default), original best audio (M4A/Opus), and FLAC

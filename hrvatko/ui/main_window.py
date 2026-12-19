@@ -30,13 +30,21 @@ from hrvatko.config import load_config, save_config
 from hrvatko.errors import classify_error, short_status
 from hrvatko.i18n import set_language, t
 from hrvatko.models import Track, TrackStatus
-from hrvatko.queues import SINGLES_ID, playlist_key, route_kind, tab_title, tab_visual_state
+from hrvatko.queues import (
+    SINGLES_ID,
+    delete_playlist_folder,
+    playlist_key,
+    route_kind,
+    tab_needs_close_confirm,
+    tab_title,
+    tab_visual_state,
+)
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
 from hrvatko.ui.tab_bar import StatusTabBar
 from hrvatko.workers import DownloadManager, ExpandWorker, SlotPool, UpdateWorker
 from hrvatko.youtube_auth import cookie_spec, signed_in
-from hrvatko.ytdlp import DownloadOptions, _looks_like_playlist, parse_urls
+from hrvatko.ytdlp import DownloadOptions, parse_urls
 
 
 class MainWindow(QMainWindow):
@@ -144,9 +152,9 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tab_bar = StatusTabBar()
         self.tabs.setTabBar(self.tab_bar)
-        self.tabs.setTabsClosable(True)
+        self.tabs.setTabsClosable(False)
         self.tabs.setDocumentMode(True)
-        self.tabs.tabCloseRequested.connect(self._close_tab)
+        self.tab_bar.close_requested.connect(self._close_tab)
         layout.addWidget(self.tabs, 1)
         self._add_page(SINGLES_ID, "singles", t("singles"))
 
@@ -268,9 +276,7 @@ class MainWindow(QMainWindow):
         manager.slot_freed.connect(self._pump_all)
         self.pages[queue_id] = page
         self.managers[queue_id] = manager
-        index = self.tabs.addTab(page, tab_title(kind, name, 0, t("singles")))
-        if kind == "singles":
-            self.tab_bar.setTabButton(index, self.tab_bar.ButtonPosition.RightSide, None)
+        self.tabs.addTab(page, tab_title(kind, name, page.tracks, t("singles")))
         self._refresh_tab_state(queue_id)
         return page
 
@@ -323,10 +329,7 @@ class MainWindow(QMainWindow):
         if classify_error(error) == "auth" and not signed_in(self.config):
             shown = f"{error} — {t('signin_hint')}"
         track = Track(title=url, url=url, status=TrackStatus.FAILED, error=shown, fail_label=label)
-        if _looks_like_playlist(url):
-            page = self._page_for_url(url, [Track(title=url, url=url, playlist_title=t("playlist_fallback"))])
-        else:
-            page = self.pages[SINGLES_ID]
+        page = self.pages[SINGLES_ID]
         page.add_track(track)
         self._refresh_tab_titles()
         self._refresh_tab_state(page.queue_id)
@@ -353,6 +356,7 @@ class MainWindow(QMainWindow):
         page = self._find_page(uid)
         if page:
             page.apply_status(uid, status, error)
+            self._refresh_tab_titles()
             self._refresh_tab_state(page.queue_id)
 
     def _on_track_finished(self, uid: str, ok: bool, note: str) -> None:
@@ -482,15 +486,28 @@ class MainWindow(QMainWindow):
         if not isinstance(page, QueuePage) or page.kind == "singles":
             return
         manager = self.managers.get(page.queue_id)
-        if manager and manager.is_running():
-            answer = QMessageBox.question(
-                self,
-                t("close_downloading_title"),
-                t("close_downloading"),
-            )
-            if answer != QMessageBox.StandardButton.Yes:
+        delete_files = False
+        if tab_needs_close_confirm(page.tracks) or (manager and manager.is_running()):
+            box = QMessageBox(self)
+            box.setWindowTitle(t("close_downloading_title"))
+            box.setText(t("close_cancel"))
+            check = QCheckBox(t("close_delete_files"))
+            check.setChecked(False)
+            box.setCheckBox(check)
+            box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            if box.exec() != QMessageBox.StandardButton.Yes:
                 return
-            manager.stop()
+            delete_files = check.isChecked()
+            if manager:
+                manager.stop()
+                self._wait_for_tab(manager)
+        if delete_files:
+            output = Path(self.folder_edit.text().strip() or self.config.get("download_dir", ""))
+            try:
+                delete_playlist_folder(output, page.name)
+            except OSError as exc:
+                QMessageBox.warning(self, __app_name__, str(exc))
         self.tabs.removeTab(index)
         self.pages.pop(page.queue_id, None)
         self.managers.pop(page.queue_id, None)
@@ -499,13 +516,23 @@ class MainWindow(QMainWindow):
                 self.playlist_ids.pop(key, None)
         page.deleteLater()
 
+    def _wait_for_tab(self, manager) -> None:
+        from PySide6.QtWidgets import QApplication
+        import time
+
+        deadline = time.time() + 6
+        while manager.active_count() and time.time() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.05)
+        time.sleep(0.4)
+
     def _refresh_tab_titles(self) -> None:
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
             if isinstance(page, QueuePage):
                 self.tabs.setTabText(
                     index,
-                    tab_title(page.kind, page.name, len(page.tracks), t("singles")),
+                    tab_title(page.kind, page.name, page.tracks, t("singles")),
                 )
 
     def _refresh_tab_state(self, queue_id: str) -> None:

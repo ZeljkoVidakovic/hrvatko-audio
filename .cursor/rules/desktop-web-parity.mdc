@@ -1,0 +1,13 @@
+---
+description: Keep the desktop app and browser version in full feature parity
+alwaysApply: true
+---
+
+# Desktop and browser parity
+
+Every UI, queue, language, auth, and bugfix update must be applied to BOTH the PySide6 desktop app and the browser/web version in the same change.
+
+- Keep full English and Croatian i18n parity on both surfaces.
+- Update or add pytest tests that cover both the desktop app and the web/API behavior.
+- The web version is published and shared, so it must work in the same manner as the desktop app: multi-queue tabs, parallel downloads, tab states, language toggle, instructions, UTF-8 logs, sign-in prompts, and the same error handling.
+- Do not ship a desktop-only or web-only behavior change unless the user explicitly limits the update to one surface.

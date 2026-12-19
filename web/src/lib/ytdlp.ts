@@ -17,8 +17,10 @@ export type Track = {
   eta: string;
   status: "Queued" | "Downloading" | "Retrying (fallback)" | "Converting" | "Done" | "Failed";
   error: string;
+  failLabel: string;
   fileName: string;
   filePath: string;
+  tabId: string;
 };
 
 export const FORMAT_LABELS: Record<AudioFormat, string> = {
@@ -53,7 +55,8 @@ export function outputTemplate(track: Track): string {
   return "%(title)s.%(ext)s";
 }
 
-function cookieArgs(browser: CookieBrowser): string[] {
+function cookieArgs(browser: CookieBrowser, cookiesFile = ""): string[] {
+  if (cookiesFile) return ["--cookies", cookiesFile];
   return browser === "none" ? [] : ["--cookies-from-browser", browser];
 }
 
@@ -61,7 +64,12 @@ function jsRuntimeArgs(): string[] {
   return ["--js-runtimes", "node"];
 }
 
-export function expandArgs(url: string, browser: CookieBrowser, extractorArgs?: string): string[] {
+export function expandArgs(
+  url: string,
+  browser: CookieBrowser,
+  extractorArgs?: string,
+  cookiesFile = "",
+): string[] {
   const args = [
     "--flat-playlist",
     "--dump-json",
@@ -70,7 +78,7 @@ export function expandArgs(url: string, browser: CookieBrowser, extractorArgs?: 
     "--ignore-errors",
     "--yes-playlist",
     ...jsRuntimeArgs(),
-    ...cookieArgs(browser),
+    ...cookieArgs(browser, cookiesFile),
   ];
   if (extractorArgs) args.push("--extractor-args", extractorArgs);
   args.push(url);
@@ -83,6 +91,7 @@ export function downloadArgs(options: {
   ffmpeg: string;
   format: AudioFormat;
   browser: CookieBrowser;
+  cookiesFile?: string;
   useArchive: boolean;
   attempt: number;
   embedThumbnail: boolean;
@@ -112,7 +121,7 @@ export function downloadArgs(options: {
     "--print",
     "after_move:HRVATKO_FILE:%(filepath)s",
     "--no-simulate",
-    ...cookieArgs(options.browser),
+    ...cookieArgs(options.browser, options.cookiesFile || ""),
   ];
   if (options.embedThumbnail) {
     args.push("--embed-thumbnail", "--convert-thumbnails", "jpg");
@@ -179,8 +188,10 @@ export function tracksFromDump(stdout: string, sourceUrl: string): Track[] {
       eta: "",
       status: "Queued",
       error: "",
+      failLabel: "",
       fileName: "",
       filePath: "",
+      tabId: "",
     };
   });
 }
@@ -235,7 +246,10 @@ export function runCapture(command: string, args: string[], timeoutMs = 180000):
   stderr: string;
 }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, {
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+    });
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {

@@ -12,7 +12,13 @@ from hrvatko.errors import classify_error, short_status, should_retry
 from hrvatko.i18n import t
 from hrvatko.models import Track, TrackStatus
 from hrvatko.procutil import text_kwargs
-from hrvatko.youtube_auth import launch_sign_in, test_sign_in, yt_profile_dir
+from hrvatko.youtube_auth import (
+    chrome_cookie_problem,
+    export_sign_in_cookies,
+    launch_sign_in,
+    test_sign_in,
+    yt_profile_dir,
+)
 from hrvatko.ytdlp import (
     FALLBACK_ATTEMPTS,
     DownloadOptions,
@@ -220,6 +226,8 @@ class DownloadWorker(QThread):
         shown = last_error
         if classify_error(last_error) == "auth" and not self.options.signed_in:
             shown = f"{last_error} — {t('signin_hint')}"
+        elif chrome_cookie_problem(last_error) and self.options.cookies_browser in {"chrome", "edge"}:
+            shown = f"{last_error} — {t('chrome_cookie_hint')}"
         self.status.emit(uid, TrackStatus.FAILED.value, shown)
         self.finished_track.emit(uid, False, shown)
 
@@ -337,11 +345,27 @@ class SignInWaitWorker(QThread):
     def run(self) -> None:
         try:
             proc = launch_sign_in(self.browser_exe, yt_profile_dir())
-            proc.wait()
         except OSError as exc:
             self.finished_wait.emit(False, str(exc))
             return
-        self.finished_wait.emit(True, "")
+        port = int(getattr(proc, "debug_port", 0) or 0)
+        exported = False
+        last_error = ""
+        for _ in range(600):
+            if proc.poll() is not None and not exported:
+                break
+            ok, message = export_sign_in_cookies(port)
+            if ok:
+                exported = True
+                self.finished_wait.emit(True, message)
+                proc.wait()
+                return
+            last_error = message
+            self.msleep(1000)
+        if exported:
+            self.finished_wait.emit(True, "")
+            return
+        self.finished_wait.emit(False, last_error or "YouTube sign-in cookies were not exported.")
 
 
 class AuthTestWorker(QThread):

@@ -28,7 +28,6 @@ from hrvatko.workers import AuthTestWorker, SignInWaitWorker
 from hrvatko.youtube_auth import (
     clear_app_session,
     find_sign_in_browser,
-    profile_has_session,
     signed_in,
 )
 
@@ -281,10 +280,12 @@ class SettingsDialog(QDialog):
             return
         self._config["cookies_mode"] = "app"
         self.cookie_combo.setCurrentIndex(max(0, self.cookie_combo.findData("app")))
-        note = t("signin_done")
-        if not profile_has_session():
-            note = t("yt_status_out")
-        self.test_result.setText(note)
+        from hrvatko.youtube_auth import cookies_txt_path, signed_in as auth_signed_in
+
+        if auth_signed_in(self._current_auth_config()) or cookies_txt_path().is_file():
+            self.test_result.setText(t("signin_exported"))
+        else:
+            self.test_result.setText(t("yt_status_out"))
         self._refresh_youtube_status()
 
     def _test_sign_in(self) -> None:

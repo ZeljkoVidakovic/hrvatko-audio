@@ -1,7 +1,9 @@
 import { connection } from "next/server";
 import { snapshot } from "@/lib/jobs";
+import { ensureSession, jsonWithSession } from "@/lib/session";
 
-export async function GET() {
+export async function GET(request: Request) {
   await connection();
-  return Response.json(snapshot());
+  const session = ensureSession(request);
+  return jsonWithSession(request, snapshot(session.sid));
 }

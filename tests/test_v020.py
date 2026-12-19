@@ -43,9 +43,14 @@ class QueueRoutingTests(unittest.TestCase):
         )
 
     def test_tab_titles_include_counts(self):
-        self.assertEqual(tab_title("singles", "", 3, "Singles"), "Singles (3)")
-        self.assertEqual(tab_title("singles", "", 3, "Pojedinačno"), "Pojedinačno (3)")
-        self.assertEqual(tab_title("playlist", "BEST of THOMPSON", 61, "Singles"), "BEST of THOMPSON (61)")
+        tracks = [Track(title=str(i), url=f"https://youtu.be/{i}") for i in range(3)]
+        self.assertEqual(tab_title("singles", "", tracks, "Singles"), "Singles 3/3 (0)")
+        self.assertEqual(tab_title("singles", "", tracks, "Pojedinačno"), "Pojedinačno 3/3 (0)")
+        playlist = [
+            Track(title=str(i), url=f"https://youtu.be/{i}", playlist_title="BEST of THOMPSON")
+            for i in range(61)
+        ]
+        self.assertEqual(tab_title("playlist", "BEST of THOMPSON", playlist, "Singles"), "BEST of THOMPSON 61/61 (0)")
 
 
 class TabStateTests(unittest.TestCase):
