@@ -90,6 +90,7 @@ class MainWindow(QMainWindow):
         self.pages: dict[str, QueuePage] = {}
         self.managers: dict[str, DownloadManager] = {}
         self.playlist_ids: dict[str, str] = {}
+        self._archive_skipped: dict[str, list[str]] = {}
         self.mode_queue_tabs: dict[str, QTabWidget] = {}
         self.mode_tab_bars: dict[str, StatusTabBar] = {}
         self.mode_url_boxes: dict[str, QPlainTextEdit] = {}
@@ -725,6 +726,10 @@ class MainWindow(QMainWindow):
             if track and ok:
                 apply_actual_size(track)
             page.apply_note(uid, ok, note)
+            if ok and note == "Already in archive" and self.archive_check.isChecked():
+                skipped = self._archive_skipped.setdefault(page.queue_id, [])
+                if uid not in skipped:
+                    skipped.append(uid)
         if ok:
             count = increment_total_downloads(self.config)
             if should_show_donate_toast(count, on_open=False):
@@ -742,6 +747,64 @@ class MainWindow(QMainWindow):
             return
         page.set_busy(False)
         self._append_log(t("queue_finished", name=page.name if page.kind == "playlist" else t("singles")))
+        self._refresh_tab_state(queue_id)
+        self._pump_all()
+        self._offer_archive_redownload(queue_id)
+
+    def _offer_archive_redownload(self, queue_id: str) -> None:
+        skipped_ids = [uid for uid in self._archive_skipped.get(queue_id, []) if uid]
+        self._archive_skipped[queue_id] = []
+        if not skipped_ids or not self.archive_check.isChecked() or ui_is_headless():
+            return
+        page = self.pages.get(queue_id)
+        if not page:
+            return
+        tracks = [page.track(uid) for uid in skipped_ids]
+        ready = [track for track in tracks if track is not None]
+        if not ready:
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(__app_name__)
+        box.setIcon(QMessageBox.Icon.Question)
+        if len(ready) == 1:
+            box.setText(t("archive_prompt"))
+            box.setInformativeText(ready[0].title)
+        else:
+            box.setText(t("archive_prompt_many", count=len(ready)))
+            box.setInformativeText("\n".join(track.title for track in ready[:12]))
+        download = box.addButton(t("archive_download_anyway"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(t("archive_skip"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is download:
+            self._redownload_anyway(queue_id, [track.uid for track in ready])
+
+    def _redownload_anyway(self, queue_id: str, uids: list[str]) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
+            return
+        output = self._ready_folder()
+        if output is None:
+            return
+        wanted = set(uids)
+        queued = False
+        for track in page.tracks:
+            if track.uid not in wanted:
+                continue
+            track.status = TrackStatus.QUEUED
+            track.error = ""
+            track.fail_label = ""
+            track.progress = 0.0
+            track.force_download = True
+            track.archive_skipped = False
+            queued = True
+        if not queued:
+            return
+        page.rebuild()
+        self.pool.set_limit(int(self.config.get("concurrency", 2)))
+        manager.configure(self._download_options(output, page), float(self.config.get("delay_seconds", 2.5)))
+        page.set_busy(True)
+        manager.start(page.tracks)
         self._refresh_tab_state(queue_id)
         self._pump_all()
 

@@ -72,7 +72,17 @@ function probe(command: string, args: string[]): string {
   return text.split(/\r?\n/)[0] ?? "";
 }
 
-export function checkBinaries(): BinaryStatus {
+const BINARY_CACHE_TTL_MS = 60_000;
+
+type BinaryCache = { at: number; value: BinaryStatus };
+
+const globalBinaries = globalThis as typeof globalThis & { __hrvatkoBinaryCache?: BinaryCache | null };
+
+export function invalidateBinaryCache() {
+  globalBinaries.__hrvatkoBinaryCache = null;
+}
+
+function probeBinaries(): BinaryStatus {
   const ytdlp = resolveYtdlp();
   const ffmpeg = resolveFfmpeg();
   const missing: string[] = [];
@@ -88,4 +98,12 @@ export function checkBinaries(): BinaryStatus {
       ? `${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not available on this server.`
       : "",
   };
+}
+
+export function checkBinaries(): BinaryStatus {
+  const cached = globalBinaries.__hrvatkoBinaryCache;
+  if (cached && Date.now() - cached.at < BINARY_CACHE_TTL_MS) return cached.value;
+  const value = probeBinaries();
+  globalBinaries.__hrvatkoBinaryCache = { at: Date.now(), value };
+  return value;
 }

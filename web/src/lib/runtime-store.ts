@@ -115,7 +115,18 @@ export function saveAdminSettings(input: { maxDownloadsPerSession?: unknown }): 
   return next;
 }
 
-export function loadAnalytics(): AnalyticsState {
+const ANALYTICS_FLUSH_MS = 20_000;
+
+type AnalyticsMemory = {
+  state: AnalyticsState;
+  dirty: boolean;
+  lastFlush: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const globalAnalytics = globalThis as typeof globalThis & { __hrvatkoAnalytics?: AnalyticsMemory };
+
+function readAnalyticsFromDisk(): AnalyticsState {
   const parsed = readJson<Partial<AnalyticsState>>(analyticsPath(), emptyAnalytics());
   return {
     totalVisits: Number(parsed.totalVisits) || 0,
@@ -125,8 +136,54 @@ export function loadAnalytics(): AnalyticsState {
   };
 }
 
-function saveAnalytics(state: AnalyticsState) {
-  atomicWrite(analyticsPath(), `${JSON.stringify(state)}\n`);
+function analyticsMemory(): AnalyticsMemory {
+  if (!globalAnalytics.__hrvatkoAnalytics) {
+    globalAnalytics.__hrvatkoAnalytics = {
+      state: readAnalyticsFromDisk(),
+      dirty: false,
+      lastFlush: 0,
+      timer: null,
+    };
+  }
+  return globalAnalytics.__hrvatkoAnalytics;
+}
+
+export function loadAnalytics(): AnalyticsState {
+  return analyticsMemory().state;
+}
+
+export function flushAnalytics(): void {
+  const memory = analyticsMemory();
+  if (memory.timer) {
+    clearTimeout(memory.timer);
+    memory.timer = null;
+  }
+  if (!memory.dirty) return;
+  atomicWrite(analyticsPath(), `${JSON.stringify(memory.state)}\n`);
+  memory.dirty = false;
+  memory.lastFlush = Date.now();
+}
+
+function scheduleAnalyticsFlush(immediate = false) {
+  const memory = analyticsMemory();
+  memory.dirty = true;
+  if (immediate || Date.now() - memory.lastFlush >= ANALYTICS_FLUSH_MS) {
+    flushAnalytics();
+    return;
+  }
+  if (memory.timer) return;
+  const wait = Math.max(250, ANALYTICS_FLUSH_MS - (Date.now() - memory.lastFlush));
+  memory.timer = setTimeout(() => {
+    memory.timer = null;
+    flushAnalytics();
+  }, wait);
+  memory.timer.unref?.();
+}
+
+function saveAnalytics(state: AnalyticsState, immediate = false) {
+  const memory = analyticsMemory();
+  memory.state = state;
+  scheduleAnalyticsFlush(immediate);
 }
 
 function sessionRecord(state: AnalyticsState, sid: string, now: number): SessionRecord {
@@ -141,6 +198,7 @@ function sessionRecord(state: AnalyticsState, sid: string, now: number): Session
 export function touchSession(sid: string, visit = false, now = Date.now()): SessionRecord {
   const state = loadAnalytics();
   const record = sessionRecord(state, sid, now);
+  const firstVisit = visit && !record.visited;
   record.lastSeen = now;
   if (visit && !record.visited) {
     record.visited = true;
@@ -149,7 +207,7 @@ export function touchSession(sid: string, visit = false, now = Date.now()): Sess
     state.totalVisits += 1;
     record.visited = true;
   }
-  saveAnalytics(state);
+  saveAnalytics(state, firstVisit);
   return record;
 }
 
@@ -173,7 +231,7 @@ export function recordCompletedDownload(record: DownloadRecord): void {
   session.downloadedCount += 1;
   session.lastSeen = Date.now();
   state.totalDownloads += 1;
-  saveAnalytics(state);
+  saveAnalytics(state, true);
   const path = historyPath();
   ensureDirFor(path);
   writeFileSync(path, `${JSON.stringify(record)}\n`, { encoding: "utf8", flag: "a" });
@@ -197,6 +255,7 @@ export function listDownloadHistory(): DownloadRecord[] {
 }
 
 export function adminStats(now = Date.now()) {
+  flushAnalytics();
   const analytics = loadAnalytics();
   const activeUsers = Object.values(analytics.sessions).filter((session) => now - session.lastSeen <= ACTIVE_MS).length;
   return {
