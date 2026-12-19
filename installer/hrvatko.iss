@@ -84,8 +84,8 @@ var
   BinDir: String;
   SettingsDir: String;
 begin
-  { Ask only for a real uninstall. Silent runs (including upgrades) skip the prompt
-    and never delete {app}\bin or saved settings. }
+  // Ask only for a real uninstall. Silent runs (including upgrades) skip the prompt
+  // and never delete the managed bin folder or saved settings.
   if CurUninstallStep = usUninstall then
   begin
     if UninstallSilentMode then
