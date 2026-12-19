@@ -36,9 +36,9 @@ def _node_eval(script: str, env: dict[str, str] | None = None) -> str:
 
 class VersionTests(unittest.TestCase):
     def test_version_is_032(self):
-        self.assertEqual(__version__, "0.3.4")
-        self.assertIn('"version": "0.3.4"', (WEB / "package.json").read_text(encoding="utf-8"))
-        self.assertIn('APP_VERSION = "0.3.4"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, "0.3.5")
+        self.assertIn('"version": "0.3.5"', (WEB / "package.json").read_text(encoding="utf-8"))
+        self.assertIn('APP_VERSION = "0.3.5"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
 
 
 class HangFixTests(unittest.TestCase):

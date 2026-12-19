@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
-from hrvatko.binaries import ytdlp_command
+from hrvatko.binaries import js_runtime_args, ytdlp_command
 from hrvatko.models import Track
 from hrvatko.procutil import text_kwargs
 
@@ -169,13 +167,6 @@ def cookie_args(browser: str, cookies_file: str = "") -> list[str]:
         return ["--cookies", cookies_file]
     if browser and browser != "none":
         return ["--cookies-from-browser", browser]
-    return []
-
-
-def js_runtime_args() -> list[str]:
-    for runtime in ("deno", "node", "bun"):
-        if shutil.which(runtime):
-            return ["--js-runtimes", runtime]
     return []
 
 
