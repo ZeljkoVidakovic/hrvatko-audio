@@ -14,8 +14,9 @@ from hrvatko.i18n import set_language
 from hrvatko.resources import app_icon_file, app_logo_file
 from hrvatko.ui.main_window import MainWindow
 from hrvatko.ui.styles import apply_dark_theme
+from hrvatko.winicon import apply_native_window_icon
 
-APP_USER_MODEL_ID = "Hrvatko.MP3Downloader"
+APP_USER_MODEL_ID = "Hrvatko.MP3Downloader.0.3"
 
 
 def set_windows_app_id() -> None:
@@ -25,7 +26,7 @@ def set_windows_app_id() -> None:
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Hrvatko.MP3Downloader")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     except Exception:
         pass
 
@@ -59,4 +60,5 @@ def main() -> int:
     if not icon.isNull():
         window.setWindowIcon(icon)
     window.show()
+    apply_native_window_icon(window, app_icon_file())
     return app.exec()

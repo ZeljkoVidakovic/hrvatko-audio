@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { withBase } from "@/lib/base-path";
 import { t, type Lang } from "@/lib/i18n";
 
 type Config = {
@@ -48,7 +49,7 @@ export function AdminPanel() {
   const [error, setError] = useState("");
 
   async function refreshSession() {
-    const response = await fetch("/api/admin/session", { credentials: "same-origin" });
+    const response = await fetch(withBase("/api/admin/session"), { credentials: "same-origin" });
     const data = (await response.json()) as { configured?: boolean; signedIn?: boolean };
     setConfigured(Boolean(data.configured));
     setSignedIn(Boolean(data.signedIn));
@@ -56,7 +57,7 @@ export function AdminPanel() {
   }
 
   async function loadConfig() {
-    const response = await fetch("/api/admin/config", { credentials: "same-origin" });
+    const response = await fetch(withBase("/api/admin/config"), { credentials: "same-origin" });
     const data = (await response.json()) as { config?: Config; preview?: { barcode?: string }; error?: string };
     if (!response.ok || !data.config) throw new Error(data.error || "Could not load settings.");
     setConfig(data.config);
@@ -84,7 +85,7 @@ export function AdminPanel() {
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 py-8">
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-semibold">{t(lang, "admin_title")}</h1>
-        <a className="text-sm text-sky-400 underline" href="/">{t(lang, "admin_back")}</a>
+        <a className="text-sm text-sky-400 underline" href={withBase("/")}>{t(lang, "admin_back")}</a>
       </div>
 
       {configured === false ? (
@@ -99,7 +100,7 @@ export function AdminPanel() {
           onSubmit={async (event) => {
             event.preventDefault();
             setError("");
-            const response = await fetch("/api/admin/login", {
+            const response = await fetch(withBase("/api/admin/login"), {
               method: "POST",
               credentials: "same-origin",
               headers: { "Content-Type": "application/json" },
@@ -130,7 +131,7 @@ export function AdminPanel() {
             event.preventDefault();
             setError("");
             setMessage("");
-            const response = await fetch("/api/admin/config", {
+            const response = await fetch(withBase("/api/admin/config"), {
               method: "PUT",
               credentials: "same-origin",
               headers: { "Content-Type": "application/json" },
@@ -175,7 +176,7 @@ export function AdminPanel() {
                 if (!file) return;
                 const form = new FormData();
                 form.set("file", file);
-                const response = await fetch("/api/admin/barcode", { method: "POST", body: form, credentials: "same-origin" });
+                const response = await fetch(withBase("/api/admin/barcode"), { method: "POST", body: form, credentials: "same-origin" });
                 const data = (await response.json()) as { config?: Config; preview?: { barcode?: string }; error?: string };
                 if (!response.ok || !data.config) {
                   setError(data.error || "Upload failed.");
@@ -198,7 +199,7 @@ export function AdminPanel() {
               type="button"
               variant="outline"
               onClick={async () => {
-                const response = await fetch("/api/admin/config", { method: "DELETE", credentials: "same-origin" });
+                const response = await fetch(withBase("/api/admin/config"), { method: "DELETE", credentials: "same-origin" });
                 const data = (await response.json()) as { config?: Config; preview?: { barcode?: string }; error?: string };
                 if (!response.ok || !data.config) {
                   setError(data.error || "Could not reset settings.");
@@ -215,7 +216,7 @@ export function AdminPanel() {
               type="button"
               variant="outline"
               onClick={async () => {
-                await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" });
+                await fetch(withBase("/api/admin/logout"), { method: "POST", credentials: "same-origin" });
                 setSignedIn(false);
                 setMessage("");
               }}

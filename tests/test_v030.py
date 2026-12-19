@@ -21,11 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class VersionTests(unittest.TestCase):
     def test_version_is_030(self):
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.3.1")
         web_pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "0.3.0"', web_pkg)
+        self.assertIn('"version": "0.3.1"', web_pkg)
         updates = (ROOT / "web" / "src" / "lib" / "updates.ts").read_text(encoding="utf-8")
-        self.assertIn('APP_VERSION = "0.3.0"', updates)
+        self.assertIn('APP_VERSION = "0.3.1"', updates)
 
 
 class TranslationTests(unittest.TestCase):
@@ -149,14 +149,15 @@ class IconAndWindowsTests(unittest.TestCase):
 
     def test_windows_app_id_and_icon_wiring(self):
         app_source = (ROOT / "hrvatko" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('SetCurrentProcessExplicitAppUserModelID("Hrvatko.MP3Downloader")', app_source)
+        self.assertIn("SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)", app_source)
         self.assertIn('sys.platform != "win32"', app_source)
         self.assertIn("app.setWindowIcon(icon)", app_source)
         self.assertIn("window.setWindowIcon(icon)", app_source)
         spec = (ROOT / "build_windows.spec").read_text(encoding="utf-8")
-        self.assertIn('icon="hrvatko/assets/app.ico"', spec)
+        self.assertIn("app.ico", spec)
+        self.assertIn("ICON_PATH", spec)
         self.assertIn('datas.append(("hrvatko/assets", "hrvatko/assets"))', spec)
-        self.assertEqual(APP_USER_MODEL_ID, "Hrvatko.MP3Downloader")
+        self.assertEqual(APP_USER_MODEL_ID, "Hrvatko.MP3Downloader.0.3")
         set_windows_app_id()
         from PySide6.QtWidgets import QApplication
 

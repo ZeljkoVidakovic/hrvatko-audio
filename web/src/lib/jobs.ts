@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
+import { withBase } from "@/lib/base-path";
 import { checkBinaries } from "@/lib/binaries";
+import { runCleanup, startCleanupLoop } from "@/lib/cleanup";
 import { discoverUrl, isPublicHttpUrl, type DiscoveredVideo } from "@/lib/discover";
 import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
 import {
@@ -30,6 +32,7 @@ import {
   type Track,
   type VideoQuality,
 } from "@/lib/ytdlp";
+import { estimateBytes, parseDurationSeconds } from "@/lib/sizes";
 
 type TabState = {
   id: string;
@@ -57,6 +60,7 @@ type SessionState = {
   cookiesFile: string;
   active: Map<string, ChildProcess>;
   cancelled: Set<string>;
+  lastSeen: number;
 };
 
 const MAX_URLS = 20;
@@ -79,10 +83,27 @@ function emptyTrack(partial: Partial<Track> & Pick<Track, "id" | "title" | "url"
     mediaKind: "audio",
     videoQuality: "best",
     duration: "",
+    durationSec: 0,
+    fileSize: 0,
+    fileSizeExact: false,
     resolution: "",
     source: "",
     ...partial,
   };
+}
+
+function estimateTrack(track: Track, format: AudioFormat, videoQuality: VideoQuality) {
+  if (track.fileSizeExact && track.fileSize > 0) return;
+  const duration = track.durationSec || parseDurationSeconds(track.duration);
+  track.durationSec = duration;
+  const key = track.mediaKind === "video" ? track.videoQuality || videoQuality : format;
+  const estimated = estimateBytes(duration, track.mediaKind, key);
+  if (estimated) {
+    track.fileSize = estimated;
+    track.fileSizeExact = false;
+    return;
+  }
+  if (track.fileSize > 0) track.fileSizeExact = false;
 }
 
 function singlesTab(mode: DownloadMode): TabState {
@@ -123,13 +144,52 @@ function createSession(sid: string): SessionState {
     cookiesFile: "",
     active: new Map(),
     cancelled: new Set(),
+    lastSeen: Date.now(),
   };
+}
+
+function touch(session: SessionState) {
+  session.lastSeen = Date.now();
+}
+
+export function activeDownloadPaths(): string[] {
+  const paths: string[] = [];
+  for (const session of sessions().values()) {
+    if (!session.active.size) continue;
+    for (const track of allTracks(session)) {
+      if (session.active.has(track.id) && track.filePath) paths.push(track.filePath);
+    }
+    try {
+      const walk = (dir: string) => {
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name);
+          const stats = statSync(path);
+          if (stats.isDirectory()) walk(path);
+          else if (Date.now() - stats.mtimeMs < 15 * 60 * 1000) paths.push(path);
+        }
+      };
+      if (existsSync(session.outputDir)) walk(session.outputDir);
+    } catch {
+      // Ignore folders that disappeared during cleanup.
+    }
+  }
+  return paths;
+}
+
+function maybeCleanup() {
+  try {
+    startCleanupLoop(() => activeDownloadPaths());
+    runCleanup({ activePaths: activeDownloadPaths() });
+  } catch {
+    // Cleanup should never break queue operations.
+  }
 }
 
 function state(sid: string): SessionState {
   const store = sessions();
   const existing = store.get(sid);
   if (existing) {
+    touch(existing);
     if (!existing.cancelled) existing.cancelled = new Set();
     if (!existing.active) existing.active = new Map();
     if (!existing.videoQuality) existing.videoQuality = "best";
@@ -143,6 +203,7 @@ function state(sid: string): SessionState {
   }
   const created = createSession(sid);
   store.set(sid, created);
+  maybeCleanup();
   return created;
 }
 
@@ -202,7 +263,7 @@ export function snapshot(sid: string) {
       tracks: tab.tracks.map((track) => ({
         ...track,
         filePath: undefined,
-        downloadUrl: track.status === "Done" && track.filePath ? `/api/files/${track.id}` : "",
+        downloadUrl: track.status === "Done" && track.filePath ? withBase(`/api/files/${track.id}`) : "",
       })),
     })),
     logs: session.logs,
@@ -296,14 +357,16 @@ export async function addUrls(sid: string, urls: string[], mode: DownloadMode = 
         throw new Error(`The queue can hold at most ${MAX_TRACKS} tracks.`);
       }
       const safeUrl = track.url.startsWith("http://") || track.url.startsWith("https://") ? track.url : url;
-      tab.tracks.push({
+      const queued = {
         ...track,
         url: safeUrl,
         quality: qualityLabel(mediaKind, mediaKind === "video" ? session.videoQuality : session.format),
         tabId: tab.id,
         mediaKind,
         videoQuality: session.videoQuality,
-      });
+      } as Track;
+      estimateTrack(queued, session.format, session.videoQuality);
+      tab.tracks.push(queued);
       added += 1;
     }
     log(session, `Queued ${tracks.length} track(s) from ${url}`);
@@ -360,11 +423,13 @@ export function addDiscovered(
       mediaKind: "video",
       videoQuality: session.videoQuality,
       duration: String(video.duration || ""),
+      durationSec: parseDurationSeconds(video.duration),
       resolution: String(video.resolution || ""),
       source: String(video.source || ""),
       quality: qualityLabel("video", session.videoQuality),
     }),
   );
+  for (const track of tracks) estimateTrack(track, session.format, session.videoQuality);
   const kind = routeKind(sourceUrl, tracks);
   const tab =
     kind === "playlist"
@@ -395,7 +460,13 @@ export function configure(
   if (options.format) {
     session.format = options.format;
     for (const track of allTracks(session)) {
-      if (track.status === "Queued" && track.mediaKind !== "video") track.quality = FORMAT_LABELS[options.format];
+      if (track.status === "Queued" && track.mediaKind !== "video") {
+        track.quality = FORMAT_LABELS[options.format];
+        if (!track.fileSizeExact) {
+          track.fileSize = 0;
+          estimateTrack(track, session.format, session.videoQuality);
+        }
+      }
     }
   }
   if (options.videoQuality) {
@@ -404,6 +475,10 @@ export function configure(
       if (track.status === "Queued" && track.mediaKind === "video") {
         track.videoQuality = options.videoQuality;
         track.quality = qualityLabel("video", options.videoQuality);
+        if (!track.fileSizeExact) {
+          track.fileSize = 0;
+          estimateTrack(track, session.format, session.videoQuality);
+        }
       }
     }
   }
@@ -500,6 +575,14 @@ export function clearTab(sid: string, tabId: string) {
   if (tab.running) throw new Error("Stop or wait for this tab before clearing.");
   tab.tracks = tab.tracks.filter((track) => track.status !== "Done");
   tab.stoppedByUser = false;
+  maybeCleanup();
+  return snapshot(sid);
+}
+
+export function clearFailed(sid: string, tabId: string) {
+  const tab = findTab(state(sid), tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  tab.tracks = tab.tracks.filter((track) => track.status !== "Failed");
   return snapshot(sid);
 }
 
@@ -581,6 +664,19 @@ export function resolveDownload(sid: string, trackId: string): { path: string; f
   }
   if (resolved !== outputRoot && !resolved.startsWith(outputRoot + sep)) return null;
   return { path: resolved, fileName: found.track.fileName || basename(resolved) };
+}
+
+export function resolveTabZip(sid: string, tabId: string): Array<{ path: string; name: string }> {
+  const session = state(sid);
+  const tab = findTab(session, tabId);
+  if (!tab) return [];
+  const files: Array<{ path: string; name: string }> = [];
+  for (const track of tab.tracks) {
+    if (track.status !== "Done" || !track.filePath) continue;
+    const resolved = resolveDownload(sid, track.id);
+    if (resolved) files.push({ path: resolved.path, name: resolved.fileName });
+  }
+  return files;
 }
 
 function activeCount(session: SessionState): number {
@@ -784,6 +880,13 @@ function attachFile(session: SessionState, track: Track, hinted: string) {
       const resolved = resolve(candidate);
       track.filePath = resolved;
       track.fileName = basename(resolved);
+      try {
+        track.fileSize = statSync(resolved).size;
+        track.fileSizeExact = true;
+      } catch {
+        track.fileSizeExact = false;
+      }
+      maybeCleanup();
       return;
     }
   }

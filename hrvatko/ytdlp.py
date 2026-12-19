@@ -316,6 +316,22 @@ def tracks_from_dump_lines(lines: Iterable[str], source_url: str) -> list[Track]
             index_num = int(index)
         except (TypeError, ValueError):
             index_num = i
+        duration_raw = entry.get("duration")
+        duration_sec = 0.0
+        try:
+            duration_sec = float(duration_raw) if duration_raw not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            duration_sec = 0.0
+        filesize = 0
+        for key in ("filesize", "filesize_approx"):
+            try:
+                filesize = int(entry.get(key) or 0)
+            except (TypeError, ValueError):
+                filesize = 0
+            if filesize > 0:
+                break
+        from hrvatko.discover import format_duration
+
         tracks.append(
             Track(
                 title=title,
@@ -325,6 +341,10 @@ def tracks_from_dump_lines(lines: Iterable[str], source_url: str) -> list[Track]
                     "Playlist" if is_playlist else ""
                 ),
                 playlist_index=index_num if is_playlist else None,
+                duration=format_duration(duration_sec) if duration_sec else "",
+                duration_sec=duration_sec,
+                filesize=filesize,
+                filesize_exact=False,
             )
         )
     return tracks

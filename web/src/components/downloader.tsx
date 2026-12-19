@@ -8,7 +8,9 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
+import { withBase } from "@/lib/base-path";
 import { DONATION, EXE_URL, RELEASES_URL } from "@/lib/hub30";
+import { formatSize, queueSize } from "@/lib/sizes";
 
 type SiteDonation = {
   titleEn: string;
@@ -26,7 +28,6 @@ type SiteDonation = {
 };
 import { t, type Lang } from "@/lib/i18n";
 import { tabNeedsCloseConfirm, tabTitle } from "@/lib/queues";
-import { APP_VERSION } from "@/lib/updates";
 
 type Track = {
   id: string;
@@ -41,7 +42,15 @@ type Track = {
   error: string;
   failLabel: string;
   downloadUrl: string;
+  duration?: string;
+  durationSec?: number;
+  fileSize?: number;
+  fileSizeExact?: boolean;
+  mediaKind?: string;
+  videoQuality?: string;
 };
+
+type SortKey = "title" | "progress" | "status";
 
 type Mode = "music" | "video" | "anywhere";
 type VideoQuality = "best" | "2160" | "1440" | "1080" | "720" | "480" | "360";
@@ -147,16 +156,17 @@ export function Downloader() {
   const [deleteFiles, setDeleteFiles] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [donateOpen, setDonateOpen] = useState(false);
-  const [updateResult, setUpdateResult] = useState<{ status: string; latest?: string; error?: string } | null>(null);
-  const [updateLinks, setUpdateLinks] = useState<{ exe: string; notes: string } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [sortKey, setSortKey] = useState<SortKey | null>(null);
+  const [sortDesc, setSortDesc] = useState(false);
+  const [downloadAllOpen, setDownloadAllOpen] = useState(false);
   const [copied, setCopied] = useState("");
   const [site, setSite] = useState<SiteDonation | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   async function refresh() {
-    const next = await readSnapshot(await fetch("/api/queue", { credentials: "same-origin" }));
+    const next = await readSnapshot(await fetch(withBase("/api/queue"), { credentials: "same-origin" }));
     setSnapshot(next);
     return next;
   }
@@ -168,7 +178,7 @@ export function Downloader() {
       setInstrLang(saved);
     }
     refresh().catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load the queue."));
-    fetch("/api/site-config", { credentials: "same-origin" })
+    fetch(withBase("/api/site-config"), { credentials: "same-origin" })
       .then((response) => response.json())
       .then((data: SiteDonation) => setSite(data))
       .catch(() => undefined);
@@ -187,7 +197,7 @@ export function Downloader() {
     setError("");
     try {
       const next = await readSnapshot(
-        await fetch(path, {
+        await fetch(withBase(path), {
           method: "POST",
           credentials: "same-origin",
           headers: body ? { "Content-Type": "application/json" } : undefined,
@@ -254,16 +264,40 @@ export function Downloader() {
   const summaryTracks = active?.tracks ?? [];
   const done = summaryTracks.filter((track) => track.status === "Done").length;
   const failed = summaryTracks.filter((track) => track.status === "Failed").length;
+  const completedDownloads = summaryTracks.filter((track) => track.status === "Done" && track.downloadUrl);
   const progress =
     summaryTracks.length === 0
       ? 0
       : Math.round(summaryTracks.reduce((sum, track) => sum + (track.status === "Done" ? 100 : track.progress), 0) / summaryTracks.length);
+  const sizeInfo = queueSize(summaryTracks, mode === "music" ? snapshot?.format ?? "mp3" : snapshot?.videoQuality ?? "best");
+  const sizeLabel = t(lang, sizeInfo.exact && summaryTracks.length ? "exact_size" : "est_size", { size: formatSize(sizeInfo.bytes) });
+  const visibleTracks = [...summaryTracks].sort((left, right) => {
+    if (!sortKey) return 0;
+    let cmp = 0;
+    if (sortKey === "title") cmp = left.title.localeCompare(right.title);
+    else if (sortKey === "progress") cmp = (left.status === "Done" ? 100 : left.progress) - (right.status === "Done" ? 100 : right.progress);
+    else cmp = left.status.localeCompare(right.status);
+    return sortDesc ? -cmp : cmp;
+  });
+
+  function toggleSort(next: SortKey) {
+    if (sortKey === next) setSortDesc((current) => !current);
+    else {
+      setSortKey(next);
+      setSortDesc(false);
+    }
+  }
+
+  function sortMark(key: SortKey) {
+    if (sortKey !== key) return "";
+    return sortDesc ? " ▼" : " ▲";
+  }
 
   return (
     <div className="relative mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 px-4 py-6 md:px-6">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex items-start gap-3">
-          <img src="/icon.png" alt="" className="h-12 w-12 rounded-xl" />
+          <img src={withBase("/icon.png")} alt="" className="h-12 w-12 rounded-xl" />
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">Hrvatko MP3 Downloader</h1>
             <p className="text-sm text-muted-foreground">{t(lang, "subtitle")}</p>
@@ -276,41 +310,6 @@ export function Downloader() {
           <Button variant="outline" onClick={() => { setSettingsTab("general"); setSettingsOpen(true); }}>
             {t(lang, "settings")}
           </Button>
-          <Button
-            variant="outline"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                const response = await fetch("/api/updates", { credentials: "same-origin" });
-                const data = (await response.json()) as {
-                  ok?: boolean;
-                  status?: string;
-                  latest?: string;
-                  message?: string;
-                  exeUrl?: string;
-                  notesUrl?: string;
-                };
-                if (!data.ok) {
-                  setUpdateLinks(null);
-                  setUpdateResult({ status: "error", error: data.message || "GitHub" });
-                } else if (data.status === "current") {
-                  setUpdateLinks(null);
-                  setUpdateResult({ status: "current" });
-                } else {
-                  setUpdateResult({ status: "update", latest: data.latest || "" });
-                  setUpdateLinks({ exe: data.exeUrl || EXE_URL, notes: data.notesUrl || RELEASES_URL });
-                }
-              } catch (err) {
-                setUpdateLinks(null);
-                setUpdateResult({ status: "error", error: err instanceof Error ? err.message : "GitHub" });
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            {t(lang, "check_updates")}
-          </Button>
           <a href={site?.exeUrl || EXE_URL}>
             <Button>{t(lang, "download_desktop")}</Button>
           </a>
@@ -319,7 +318,7 @@ export function Downloader() {
             onClick={() => {
               setCopied("");
               setDonateOpen(true);
-              fetch("/api/site-config", { credentials: "same-origin" })
+              fetch(withBase("/api/site-config"), { credentials: "same-origin" })
                 .then((response) => response.json())
                 .then((data: SiteDonation) => setSite(data))
                 .catch(() => undefined);
@@ -329,25 +328,6 @@ export function Downloader() {
           </Button>
         </div>
       </header>
-
-      {updateResult ? (
-        <div className="rounded-lg border border-border bg-muted/30 px-4 py-3 text-sm">
-          <p>
-            {updateResult.status === "current"
-              ? t(lang, "up_to_date").replace("{version}", APP_VERSION)
-              : updateResult.status === "update"
-                ? t(lang, "update_available").replace("{version}", updateResult.latest || "")
-                : t(lang, "update_failed").replace("{error}", updateResult.error || "GitHub")}
-          </p>
-          {updateLinks ? (
-            <p className="mt-2 flex flex-wrap gap-3">
-              <a className="text-sky-400 underline" href={updateLinks.exe}>{t(lang, "download_update")}</a>
-              <a className="text-sky-400 underline" href={updateLinks.notes}>{t(lang, "release_notes")}</a>
-              <a className="text-sky-400 underline" href={RELEASES_URL}>{t(lang, "releases_fallback")}</a>
-            </p>
-          ) : null}
-        </div>
-      ) : null}
 
       {snapshot && !snapshot.binaries.ok ? (
         <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-3 text-sm text-red-100">
@@ -384,7 +364,7 @@ export function Downloader() {
                   setSearching(true);
                   setError("");
                   try {
-                    const response = await fetch("/api/discover", {
+                    const response = await fetch(withBase("/api/discover"), {
                       method: "POST",
                       credentials: "same-origin",
                       headers: { "Content-Type": "application/json" },
@@ -489,7 +469,7 @@ export function Downloader() {
               />
               {mode === "music" ? t(lang, "archive") : t(lang, "archive_video")}
             </label>
-            <Button variant="outline" disabled={busy} onClick={() => void fetch("/api/ytdlp/update", { method: "POST", credentials: "same-origin" }).then(() => refresh())}>
+            <Button variant="outline" disabled={busy} onClick={() => void fetch(withBase("/api/ytdlp/update"), { method: "POST", credentials: "same-origin" }).then(() => refresh())}>
               {t(lang, "update")}
             </Button>
           </div>
@@ -541,6 +521,13 @@ export function Downloader() {
             </Button>
             <Button
               variant="outline"
+              disabled={busy || failed === 0}
+              onClick={() => void post("/api/queue/clear-failed", { tabId: active.id })}
+            >
+              {t(lang, "clear_failed")}
+            </Button>
+            <Button
+              variant="outline"
               disabled={busy || selected.length === 0}
               onClick={() => void post("/api/queue/remove", { tabId: active.id, trackIds: selected }).then(() => { setSelected([]); setMessage(""); })}
             >
@@ -549,21 +536,38 @@ export function Downloader() {
           </div>
           <div className="flex items-center justify-between text-sm text-muted-foreground">
             <span>
-              {done} / {summaryTracks.length} · {failed}
+              {done} / {summaryTracks.length} · {failed} · {sizeLabel}
             </span>
             <span>{progress}%</span>
           </div>
           <Progress value={progress} />
+          {completedDownloads.length >= 2 ? (
+            <div>
+              <Button onClick={() => setDownloadAllOpen(true)}>{t(lang, "download_all")}</Button>
+            </div>
+          ) : null}
           <div className="overflow-x-auto rounded-xl ring-1 ring-foreground/10">
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="bg-muted/40 text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2"></th>
                   <th className="px-3 py-2">#</th>
-                  <th className="px-3 py-2">{t(lang, "col_title")}</th>
+                  <th className="px-3 py-2">
+                    <button type="button" className="font-medium" onClick={() => toggleSort("title")}>
+                      {t(lang, "col_title")}{sortMark("title")}
+                    </button>
+                  </th>
                   <th className="px-3 py-2">{t(lang, "col_quality")}</th>
-                  <th className="px-3 py-2">{t(lang, "col_progress")}</th>
-                  <th className="px-3 py-2">{t(lang, "col_status")}</th>
+                  <th className="px-3 py-2">
+                    <button type="button" className="font-medium" onClick={() => toggleSort("progress")}>
+                      {t(lang, "col_progress")}{sortMark("progress")}
+                    </button>
+                  </th>
+                  <th className="px-3 py-2">
+                    <button type="button" className="font-medium" onClick={() => toggleSort("status")}>
+                      {t(lang, "col_status")}{sortMark("status")}
+                    </button>
+                  </th>
                   <th className="px-3 py-2">{t(lang, "col_error")}</th>
                   <th className="px-3 py-2">{t(lang, "col_remove")}</th>
                 </tr>
@@ -574,7 +578,7 @@ export function Downloader() {
                 ) : active.tracks.length === 0 ? (
                   <tr><td className="px-3 py-6 text-muted-foreground" colSpan={8}>{t(lang, mode === "video" ? "empty_video" : mode === "anywhere" ? "empty_anywhere" : "empty")}</td></tr>
                 ) : (
-                  active.tracks.map((track, index) => (
+                  visibleTracks.map((track, index) => (
                     <tr key={track.id} className="border-t border-border/60">
                       <td className="px-3 py-2">
                         <Checkbox
@@ -589,7 +593,7 @@ export function Downloader() {
                       <td className="px-3 py-2">{index + 1}</td>
                       <td className="px-3 py-2">
                         <div className="font-medium">{track.title}</div>
-                        {track.downloadUrl ? <a className="text-xs text-sky-400 underline" href={track.downloadUrl}>Download file</a> : null}
+                        {track.downloadUrl ? <a className="text-xs text-sky-400 underline" href={track.downloadUrl}>{t(lang, "download_file")}</a> : null}
                       </td>
                       <td className="px-3 py-2">{track.quality}</td>
                       <td className="px-3 py-2"><Progress value={track.progress} /></td>
@@ -677,7 +681,7 @@ export function Downloader() {
                       form.set("file", file);
                       setBusy(true);
                       try {
-                        const next = await readSnapshot(await fetch("/api/youtube/cookies", { method: "POST", body: form, credentials: "same-origin" }));
+                        const next = await readSnapshot(await fetch(withBase("/api/youtube/cookies"), { method: "POST", body: form, credentials: "same-origin" }));
                         setSnapshot(next);
                       } catch (err) {
                         setError(err instanceof Error ? err.message : "Upload failed.");
@@ -691,7 +695,7 @@ export function Downloader() {
                   <Button
                     variant="outline"
                     onClick={async () => {
-                      const response = await fetch("/api/youtube/test", { method: "POST", credentials: "same-origin" });
+                      const response = await fetch(withBase("/api/youtube/test"), { method: "POST", credentials: "same-origin" });
                       const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
                       setAuthMessage(data.message || data.error || "");
                     }}
@@ -701,7 +705,7 @@ export function Downloader() {
                   <Button
                     variant="outline"
                     onClick={async () => {
-                      const next = await readSnapshot(await fetch("/api/youtube/cookies", { method: "DELETE", credentials: "same-origin" }));
+                      const next = await readSnapshot(await fetch(withBase("/api/youtube/cookies"), { method: "DELETE", credentials: "same-origin" }));
                       setSnapshot(next);
                     }}
                   >
@@ -731,7 +735,7 @@ export function Downloader() {
         <a className="text-sky-400 underline" href={site?.exeUrl || EXE_URL}>{t(lang, "download_desktop")}</a>
         <a className="underline" href={RELEASES_URL}>{t(lang, "releases_fallback")}</a>
         <a className="underline" href={`mailto:${site?.email || DONATION.email}`}>{site?.email || DONATION.email}</a>
-        <a className="underline" href="/admin">{t(lang, "admin_link")}</a>
+        <a className="underline" href={withBase("/admin")}>{t(lang, "admin_link")}</a>
       </footer>
 
       {donateOpen ? (
@@ -774,6 +778,7 @@ export function Downloader() {
               ))}
             </dl>
             <p className="mt-2 text-xs text-muted-foreground">{t(lang, "amount_note")}</p>
+            {lang === "en" ? <p className="mt-2 text-xs text-muted-foreground">{t(lang, "donate_diacritics")}</p> : null}
             <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
               <span>{t(lang, "contact")}:</span>
               <a className="text-sky-400 underline" href={`mailto:${site?.email || DONATION.email}`}>{site?.email || DONATION.email}</a>
@@ -803,11 +808,35 @@ export function Downloader() {
             <p className="mb-3 text-sm text-muted-foreground">
               {t(lang, "picker_intro").replace("{count}", String(picker.length))}
             </p>
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={picked.length === picker.length && picker.length > 0}
+                  onCheckedChange={(checked) => setPicked(checked === true ? picker.map((video) => video.url) : [])}
+                />
+                {picked.length === picker.length ? t(lang, "picker_deselect_all") : t(lang, "picker_select_all")}
+              </label>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPicked(picked.length === picker.length ? [] : picker.map((video) => video.url))}
+              >
+                {picked.length === picker.length ? t(lang, "picker_deselect_all") : t(lang, "picker_select_all")}
+              </Button>
+              <span className="text-sm text-muted-foreground">
+                {t(lang, "picker_selected", { selected: picked.length, total: picker.length })}
+              </span>
+            </div>
             <div className="overflow-x-auto rounded-lg ring-1 ring-zinc-700">
               <table className="w-full text-left text-sm">
                 <thead className="bg-muted/40 text-muted-foreground">
                   <tr>
-                    <th className="px-3 py-2"></th>
+                    <th className="px-3 py-2">
+                      <Checkbox
+                        checked={picked.length === picker.length && picker.length > 0}
+                        onCheckedChange={(checked) => setPicked(checked === true ? picker.map((video) => video.url) : [])}
+                      />
+                    </th>
                     <th className="px-3 py-2">{t(lang, "col_title")}</th>
                     <th className="px-3 py-2">{t(lang, "col_duration")}</th>
                     <th className="px-3 py-2">{t(lang, "col_resolution")}</th>
@@ -840,9 +869,6 @@ export function Downloader() {
               </table>
             </div>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <Button variant="outline" onClick={() => setPicked(picker.map((video) => video.url))}>
-                {t(lang, "picker_select_all")}
-              </Button>
               <Button variant="outline" onClick={() => setPicker(null)}>{t(lang, "cancel")}</Button>
               <Button
                 disabled={!picked.length}
@@ -862,6 +888,44 @@ export function Downloader() {
               >
                 {t(lang, "picker_download")}
               </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {downloadAllOpen && active ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
+            <p className="mb-4">{t(lang, "download_choice")}</p>
+            <div className="flex flex-col gap-2">
+              <Button
+                onClick={() => {
+                  setDownloadAllOpen(false);
+                  window.location.href = withBase(`/api/files/zip?tabId=${encodeURIComponent(active.id)}`);
+                }}
+              >
+                {t(lang, "download_zip")}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setDownloadAllOpen(false);
+                  completedDownloads.forEach((track, index) => {
+                    window.setTimeout(() => {
+                      const link = document.createElement("a");
+                      link.href = track.downloadUrl;
+                      link.download = "";
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                    }, index * 350);
+                  });
+                }}
+              >
+                {t(lang, "download_individual")}
+              </Button>
+              <p className="text-xs text-muted-foreground">{t(lang, "download_multi_note")}</p>
+              <Button variant="ghost" onClick={() => setDownloadAllOpen(false)}>{t(lang, "cancel")}</Button>
             </div>
           </div>
         </div>

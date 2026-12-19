@@ -8,7 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[1]
-SIZES = (16, 32, 48, 64, 128, 256)
+SIZES = (16, 24, 32, 48, 64, 128, 256)
 SOURCE_CANDIDATES = (
     ROOT / "hrvatko" / "assets" / "logo-approved.jpg",
     Path("/home/ubuntu/.cursor/projects/agent-repos-hrvatko-audio/uploads/hrvatko-logo-approved_04b0.jpg"),

@@ -131,7 +131,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(updates.get("status"), {"current", "update", "error"})
         if updates.get("ok"):
-            self.assertEqual(updates.get("current"), "0.3.0")
+            self.assertEqual(updates.get("current"), "0.3.1")
 
     def test_admin_login_is_disabled_without_credentials(self):
         client = self.opener()

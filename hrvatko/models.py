@@ -43,6 +43,9 @@ class Track:
     media_kind: str = "audio"
     video_quality: str = "best"
     duration: str = ""
+    duration_sec: float = 0.0
+    filesize: int = 0
+    filesize_exact: bool = False
     resolution: str = ""
     source: str = ""
 

@@ -12,7 +12,9 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 - YouTube sign-in through a dedicated Edge or Chrome profile. The desktop app exports cookies through the browser DevTools protocol into `cookies.txt`, because Windows Chrome and Edge lock and encrypt their cookie database. The web app uses a per-visitor `cookies.txt` upload instead of a server-side browser.
 - Queue tabs show `remaining/total (failed)`, and playlist tabs close from a hover `×`
 - Remove a track with the row `×`, or on the desktop with Delete, right-click, or Remove Selected. Removing a download cancels that track and frees its slot
-- Check for Updates against the GitHub release, and download the Windows `.exe`
+- Check for Updates against the GitHub release on the desktop app, and download the Windows `.exe`
+- Queue summary shows estimated playlist size, then exact sizes as files finish
+- Clear failed removes only failed rows; queue tables sort by Title, Progress, and Status
 - Donate / Support shows copyable IBAN payment details and the contact email
 - English and Croatian UI, with instructions inside Settings
 - Playlist expansion (`--flat-playlist --dump-json`) so every song is listed separately

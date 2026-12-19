@@ -44,6 +44,8 @@ from hrvatko.queues import (
     tab_visual_state,
 )
 from hrvatko.resources import app_icon_file, app_logo_file
+from hrvatko.sizes import apply_actual_size, apply_estimate, parse_duration_seconds
+from hrvatko.winicon import apply_native_window_icon
 from hrvatko.ui.donate_dialog import DonateDialog
 from hrvatko.ui.loading_overlay import LoadingOverlay
 from hrvatko.ui.queue_page import QueuePage
@@ -166,6 +168,16 @@ class MainWindow(QMainWindow):
         titles.addWidget(self.title_label)
         titles.addWidget(self.subtitle)
         header.addLayout(titles, 1)
+        links = QVBoxLayout()
+        self.site_link = QLabel()
+        self.site_link.setOpenExternalLinks(True)
+        self.site_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.browser_link = QLabel()
+        self.browser_link.setOpenExternalLinks(True)
+        self.browser_link.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        links.addWidget(self.site_link, 0, Qt.AlignmentFlag.AlignRight)
+        links.addWidget(self.browser_link, 0, Qt.AlignmentFlag.AlignRight)
+        header.addLayout(links)
         self.youtube_btn = QPushButton()
         self.settings_btn = QPushButton()
         header.addWidget(self.youtube_btn, 0, Qt.AlignmentFlag.AlignTop)
@@ -335,6 +347,8 @@ class MainWindow(QMainWindow):
 
     def retranslate(self) -> None:
         self.subtitle.setText(t("app_subtitle"))
+        self.site_link.setText(f'<a href="https://hrvatko.com">{t("site_home")}</a>')
+        self.browser_link.setText(f'<a href="https://hrvatko.com/downloader">{t("open_in_browser")}</a>')
         self.settings_btn.setText(t("settings"))
         self.check_updates_btn.setText(t("check_updates"))
         self.download_app_btn.setText(t("download_desktop"))
@@ -455,6 +469,7 @@ class MainWindow(QMainWindow):
         page.stop_requested.connect(self._stop_tab)
         page.retry_requested.connect(self._retry_tab)
         page.clear_requested.connect(self._clear_tab)
+        page.clear_failed_requested.connect(self._clear_failed)
         page.remove_requested.connect(self._remove_tracks)
         page.open_requested.connect(self._open_output)
         manager = DownloadManager(self.pool, self)
@@ -534,6 +549,7 @@ class MainWindow(QMainWindow):
             track.media_kind = "audio" if mode == "music" else "video"
             if mode != "music":
                 track.video_quality = quality
+            apply_estimate(track, quality)
         return tracks
 
     def _on_url_tracks(self, url: str, tracks: object) -> None:
@@ -634,6 +650,7 @@ class MainWindow(QMainWindow):
                     media_kind="video",
                     video_quality=quality,
                     duration=video.duration,
+                    duration_sec=parse_duration_seconds(video.duration),
                     resolution=video.resolution,
                     source=video.source,
                     quality="",
@@ -681,6 +698,9 @@ class MainWindow(QMainWindow):
     def _on_track_finished(self, uid: str, ok: bool, note: str) -> None:
         page = self._find_page(uid)
         if page:
+            track = page.track(uid)
+            if track and ok:
+                apply_actual_size(track)
             page.apply_note(uid, ok, note)
 
     def _on_queue_idle(self, queue_id: str) -> None:
@@ -803,6 +823,20 @@ class MainWindow(QMainWindow):
         page.remove_uids(ids)
         if manager.is_running():
             manager.pump()
+        self._refresh_tab_titles()
+        self._refresh_tab_state(queue_id)
+
+    def _clear_failed(self, queue_id: str) -> None:
+        page = self.pages.get(queue_id)
+        manager = self.managers.get(queue_id)
+        if not page or not manager:
+            return
+        ids = page.failed_uids()
+        if not ids:
+            return
+        for uid in ids:
+            manager.cancel_track(uid)
+        page.remove_uids(ids)
         self._refresh_tab_titles()
         self._refresh_tab_state(queue_id)
 
@@ -1030,6 +1064,10 @@ class MainWindow(QMainWindow):
         self.config["mode"] = self.current_mode()
         self.config["use_archive"] = self.archive_check.isChecked()
         save_config(self.config)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_native_window_icon(self, app_icon_file())
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

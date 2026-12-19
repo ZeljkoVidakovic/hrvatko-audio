@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -43,6 +44,19 @@ class VideoPickerDialog(QDialog):
         self.intro.setWordWrap(True)
         layout.addWidget(self.intro)
 
+        top = QHBoxLayout()
+        self.master_check = QCheckBox()
+        self.master_check.setTristate(True)
+        self.master_check.stateChanged.connect(self._on_master_changed)
+        self.select_all_btn = QPushButton()
+        self.select_all_btn.clicked.connect(self._toggle_all)
+        self.selected_label = QLabel()
+        self.selected_label.setObjectName("mutedLabel")
+        top.addWidget(self.master_check)
+        top.addWidget(self.select_all_btn)
+        top.addWidget(self.selected_label, 1)
+        layout.addLayout(top)
+
         self.table = QTableWidget(0, 5)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -67,21 +81,21 @@ class VideoPickerDialog(QDialog):
         layout.addLayout(quality_row)
 
         buttons = QHBoxLayout()
-        self.select_all_btn = QPushButton()
-        self.select_all_btn.clicked.connect(self._select_all)
         self.cancel_btn = QPushButton()
         self.cancel_btn.clicked.connect(self.reject)
         self.download_btn = QPushButton()
         self.download_btn.setObjectName("primaryButton")
         self.download_btn.clicked.connect(self.accept)
-        buttons.addWidget(self.select_all_btn)
         buttons.addStretch(1)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.download_btn)
         layout.addLayout(buttons)
 
+        self._updating = False
         self._fill()
+        self.table.itemChanged.connect(self._on_item_changed)
         self.retranslate()
+        self._refresh_selection_ui()
 
     def retranslate(self) -> None:
         self.setWindowTitle(t("picker_title"))
@@ -98,9 +112,10 @@ class VideoPickerDialog(QDialog):
             self.quality_combo.addItem(t(label_key), key)
         self.quality_combo.setCurrentIndex(max(0, self.quality_combo.findData(current or "best")))
         self.quality_combo.blockSignals(False)
-        self.select_all_btn.setText(t("picker_select_all"))
+        self.master_check.setText(t("picker_select_all"))
         self.cancel_btn.setText(t("cancel"))
         self.download_btn.setText(t("picker_download"))
+        self._refresh_selection_ui()
 
     def selected_videos(self) -> list[DiscoveredVideo]:
         chosen: list[DiscoveredVideo] = []
@@ -129,8 +144,46 @@ class VideoPickerDialog(QDialog):
             self.table.setItem(row, 3, QTableWidgetItem(video.resolution))
             self.table.setItem(row, 4, QTableWidgetItem(video.source))
 
-    def _select_all(self) -> None:
+    def _checked_count(self) -> int:
+        return len(self.selected_videos())
+
+    def _refresh_selection_ui(self) -> None:
+        selected = self._checked_count()
+        total = len(self.videos)
+        self.selected_label.setText(t("picker_selected", selected=selected, total=total))
+        all_on = total > 0 and selected == total
+        self.select_all_btn.setText(t("picker_deselect_all") if all_on else t("picker_select_all"))
+        self._updating = True
+        if selected == 0:
+            self.master_check.setCheckState(Qt.CheckState.Unchecked)
+        elif selected == total:
+            self.master_check.setCheckState(Qt.CheckState.Checked)
+        else:
+            self.master_check.setCheckState(Qt.CheckState.PartiallyChecked)
+        self._updating = False
+
+    def _set_all(self, checked: bool) -> None:
+        self._updating = True
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
         for row in range(self.table.rowCount()):
             item = self.table.item(row, 0)
             if item:
-                item.setCheckState(Qt.CheckState.Checked)
+                item.setCheckState(state)
+        self._updating = False
+        self._refresh_selection_ui()
+
+    def _select_all(self) -> None:
+        self._set_all(True)
+
+    def _toggle_all(self) -> None:
+        self._set_all(self._checked_count() != len(self.videos))
+
+    def _on_master_changed(self, _state: int) -> None:
+        if self._updating:
+            return
+        self._set_all(self.master_check.checkState() != Qt.CheckState.Unchecked)
+
+    def _on_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._updating or item.column() != 0:
+            return
+        self._refresh_selection_ui()

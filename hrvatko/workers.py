@@ -20,6 +20,7 @@ from hrvatko.youtube_auth import (
     test_sign_in,
     yt_profile_dir,
 )
+from hrvatko.sizes import apply_actual_size
 from hrvatko.ytdlp import (
     FALLBACK_ATTEMPTS,
     DownloadOptions,
@@ -231,6 +232,7 @@ class DownloadWorker(QThread):
                 return
             if ok:
                 note = "Already in archive" if last_error == "skipped" else ""
+                self._record_output(hinted_path)
                 self.progress.emit(uid, 100.0, "", "", self.track.quality)
                 self.status.emit(uid, TrackStatus.DONE.value, note)
                 self.finished_track.emit(uid, True, note)
@@ -248,6 +250,7 @@ class DownloadWorker(QThread):
                     self.finished_track.emit(uid, False, "Stopped")
                     return
                 if ok:
+                    self._record_output(hinted_path)
                     self.progress.emit(uid, 100.0, "", "", self.track.quality)
                     self.status.emit(uid, TrackStatus.DONE.value, "Saved without thumbnail")
                     self.finished_track.emit(uid, True, "Saved without thumbnail")
@@ -255,6 +258,7 @@ class DownloadWorker(QThread):
 
             existing = find_output_file(self.options.output_dir, self.track, hinted_path)
             if existing and looks_like_thumbnail_failure("\n".join(collected)):
+                self._record_output(str(existing))
                 self.status.emit(uid, TrackStatus.DONE.value, "Saved without thumbnail")
                 self.finished_track.emit(uid, True, "Saved without thumbnail")
                 return
@@ -335,6 +339,11 @@ class DownloadWorker(QThread):
         if existing and looks_like_thumbnail_failure(output):
             return True, "", str(existing), collected, False
         return False, _last_error(output) or f"yt-dlp exited with code {rc}", hinted_path, collected, False
+
+    def _record_output(self, hinted_path: str) -> None:
+        found = find_output_file(self.options.output_dir, self.track, hinted_path)
+        if found:
+            apply_actual_size(self.track, found)
 
     def _kill(self) -> None:
         proc = self._proc

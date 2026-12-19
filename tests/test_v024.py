@@ -16,16 +16,16 @@ from hrvatko.resources import app_icon_file, app_logo_file, asset_path
 from tests.test_v022 import decode_barcode
 
 ROOT = Path(__file__).resolve().parents[1]
-ICO_SIZES = {(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}
+ICO_SIZES = {(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)}
 
 
 class VersionTests(unittest.TestCase):
     def test_version_is_024(self):
-        self.assertEqual(__version__, "0.3.0")
+        self.assertEqual(__version__, "0.3.1")
         web_pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "0.3.0"', web_pkg)
+        self.assertIn('"version": "0.3.1"', web_pkg)
         updates = (ROOT / "web" / "src" / "lib" / "updates.ts").read_text(encoding="utf-8")
-        self.assertIn('APP_VERSION = "0.3.0"', updates)
+        self.assertIn('APP_VERSION = "0.3.1"', updates)
 
 
 class FrozenBarcodeTests(unittest.TestCase):
@@ -67,7 +67,8 @@ class PackagingTests(unittest.TestCase):
     def test_pyinstaller_spec_bundles_barcode_and_icon(self):
         spec = (ROOT / "build_windows.spec").read_text(encoding="utf-8")
         self.assertIn('datas.append(("hrvatko/assets", "hrvatko/assets"))', spec)
-        self.assertIn('icon="hrvatko/assets/app.ico"', spec)
+        self.assertIn("app.ico", spec)
+        self.assertIn("ICON_PATH", spec)
         self.assertTrue((ROOT / "hrvatko" / "assets" / "hub3a.png").is_file())
         self.assertTrue((ROOT / "hrvatko" / "assets" / "app.ico").is_file())
 

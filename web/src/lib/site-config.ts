@@ -166,7 +166,7 @@ export function publicSiteConfig(config = loadSiteConfig()) {
     exeUrl: config.exeUrl || EXE_URL,
     barcodeMode: config.barcodeMode,
     payload,
-    barcode: `/api/barcode?v=${encodeURIComponent(payload.slice(0, 24))}-${config.barcodeMode}`,
+    barcode: `${process.env.NEXT_PUBLIC_BASE_PATH || ""}/api/barcode?v=${encodeURIComponent(payload.slice(0, 24))}-${config.barcodeMode}`,
   };
 }
 

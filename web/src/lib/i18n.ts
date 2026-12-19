@@ -36,7 +36,16 @@ const EN: Record<string, string> = {
   stop: "Stop",
   retry: "Retry Failed",
   clear: "Clear Completed",
+  clear_failed: "Clear failed",
   singles: "Singles",
+  est_size: "Est. size: ~{size}",
+  exact_size: "Size: {size}",
+  download_all: "Download all",
+  download_zip: "Download as ZIP (recommended)",
+  download_individual: "Download files individually",
+  download_multi_note: "Your browser may ask to allow multiple downloads.",
+  download_choice: "How do you want to download the completed files?",
+  download_file: "Download file",
   language: "Language / Jezik",
   instructions: "Instructions",
   youtube: "YouTube Account",
@@ -60,6 +69,8 @@ const EN: Record<string, string> = {
   picker_title: "Choose videos to download",
   picker_intro: "Found {count} videos. Select the ones you want to download.",
   picker_select_all: "Select all",
+  picker_deselect_all: "Deselect all",
+  picker_selected: "{selected} / {total} selected",
   picker_download: "Download selected",
   col_duration: "Duration",
   col_resolution: "Resolution",
@@ -103,6 +114,7 @@ const EN: Record<string, string> = {
   model: "Model",
   amount: "Suggested amount",
   amount_note: "You can change the amount in your banking app.",
+  donate_diacritics: "Note: You don't need Croatian accents/diacritics in your banking app — ZELJKO VIDAKOVIC works fine.",
   description: "Description",
   copy: "Copy",
   copied: "Copied",
@@ -169,7 +181,16 @@ const HR: Record<string, string> = {
   stop: "Zaustavi",
   retry: "Ponovi neuspjele",
   clear: "Očisti završene",
+  clear_failed: "Očisti neuspjele",
   singles: "Pojedinačno",
+  est_size: "Procijenjena veličina: ~{size}",
+  exact_size: "Veličina: {size}",
+  download_all: "Preuzmi sve",
+  download_zip: "Preuzmi kao ZIP (preporučeno)",
+  download_individual: "Preuzmi datoteke pojedinačno",
+  download_multi_note: "Preglednik može zatražiti dopuštenje za više preuzimanja.",
+  download_choice: "Kako želite preuzeti gotove datoteke?",
+  download_file: "Preuzmi datoteku",
   language: "Language / Jezik",
   instructions: "Upute",
   youtube: "YouTube račun",
@@ -193,6 +214,8 @@ const HR: Record<string, string> = {
   picker_title: "Odaberite videozapise za preuzimanje",
   picker_intro: "Pronađeno je videozapisa: {count}. Odaberite one koje želite preuzeti.",
   picker_select_all: "Odaberi sve",
+  picker_deselect_all: "Poništi odabir",
+  picker_selected: "Odabrano {selected} / {total}",
   picker_download: "Preuzmi odabrano",
   col_duration: "Trajanje",
   col_resolution: "Razlučivost",
@@ -236,6 +259,7 @@ const HR: Record<string, string> = {
   model: "Model",
   amount: "Predloženi iznos",
   amount_note: "Iznos možete promijeniti u bankarskoj aplikaciji.",
+  donate_diacritics: "Napomena: u bankarskoj aplikaciji nisu potrebni hrvatski dijakritički znakovi — ZELJKO VIDAKOVIC radi bez problema.",
   description: "Opis",
   copy: "Kopiraj",
   copied: "Kopirano",
@@ -268,10 +292,16 @@ const HR: Record<string, string> = {
 
 export const WEB_STRINGS = { en: EN, hr: HR };
 
-export function t(lang: Lang, key: string): string {
-  if (key in WEB_STRINGS[lang]) return WEB_STRINGS[lang][key];
-  if (key in EN) return EN[key];
-  return key;
+export function t(lang: Lang, key: string, vars?: Record<string, string | number>): string {
+  let text = key;
+  if (key in WEB_STRINGS[lang]) text = WEB_STRINGS[lang][key];
+  else if (key in EN) text = EN[key];
+  if (vars) {
+    for (const [name, value] of Object.entries(vars)) {
+      text = text.replaceAll(`{${name}}`, String(value));
+    }
+  }
+  return text;
 }
 
 export function webKeysMatch(): boolean {

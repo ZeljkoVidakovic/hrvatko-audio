@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from hrvatko.hub30 import AMOUNT_EUR, CONTACT_EMAIL, DESCRIPTION, IBAN, MODEL, RECIPIENT, barcode_path
-from hrvatko.i18n import t
+from hrvatko.i18n import language, t
 from hrvatko.resources import app_icon_file
 
 
@@ -69,6 +69,11 @@ class DonateDialog(QDialog):
         self.amount_note.setObjectName("mutedLabel")
         layout.addWidget(self.amount_note)
 
+        self.diacritics_note = QLabel()
+        self.diacritics_note.setWordWrap(True)
+        self.diacritics_note.setObjectName("mutedLabel")
+        layout.addWidget(self.diacritics_note)
+
         self.contact_label = QLabel()
         layout.addWidget(self.contact_label)
         email_row = QHBoxLayout()
@@ -114,6 +119,12 @@ class DonateDialog(QDialog):
         self.amount_label.setText(t("amount"))
         self.description_label.setText(t("description"))
         self.amount_note.setText(t("amount_note"))
+        if language() == "en":
+            self.diacritics_note.setText(t("donate_diacritics"))
+            self.diacritics_note.show()
+        else:
+            self.diacritics_note.clear()
+            self.diacritics_note.hide()
         self.contact_label.setText(t("contact"))
         self.copy_email.setText(t("copy_email"))
         self.close_btn.setText(t("close"))

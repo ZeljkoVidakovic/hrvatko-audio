@@ -27,6 +27,9 @@ export type Track = {
   mediaKind: MediaKind;
   videoQuality: VideoQuality;
   duration: string;
+  durationSec: number;
+  fileSize: number;
+  fileSizeExact: boolean;
   resolution: string;
   source: string;
 };
@@ -233,6 +236,16 @@ export function tracksFromDump(stdout: string, sourceUrl: string): Track[] {
           ? `https://www.youtube.com/watch?v=${videoId}`
           : sourceUrl;
     const playlistIndex = Number(entry.playlist_index || entry.playlist_autonumber || index + 1);
+    const durationSec = Number(entry.duration || 0) || 0;
+    const fileSize = Number(entry.filesize || entry.filesize_approx || 0) || 0;
+    const hours = Math.floor(durationSec / 3600);
+    const minutes = Math.floor((durationSec % 3600) / 60);
+    const seconds = Math.floor(durationSec % 60);
+    const duration = durationSec
+      ? hours
+        ? `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
+        : `${minutes}:${String(seconds).padStart(2, "0")}`
+      : "";
     return {
       id: crypto.randomUUID(),
       title: String(entry.title || entry.id || sourceUrl),
@@ -251,7 +264,10 @@ export function tracksFromDump(stdout: string, sourceUrl: string): Track[] {
       tabId: "",
       mediaKind: "audio",
       videoQuality: "best",
-      duration: "",
+      duration,
+      durationSec,
+      fileSize,
+      fileSizeExact: false,
       resolution: "",
       source: "",
     };

@@ -1,7 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for the standalone Windows build of Hrvatko MP3 Downloader."""
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_all
+
+ROOT = Path(SPECPATH).resolve()
+ICON_PATH = (ROOT / "hrvatko" / "assets" / "app.ico").resolve()
+if not ICON_PATH.is_file():
+    raise SystemExit(f"Windows build icon is missing: {ICON_PATH}")
 
 datas, binaries, hiddenimports = collect_all("PySide6")
 datas.append(("hrvatko/assets", "hrvatko/assets"))
@@ -40,5 +47,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon="hrvatko/assets/app.ico",
+    icon=str(ICON_PATH),
 )
