@@ -166,6 +166,8 @@ export function downloadArgs(options: {
     "3",
     "--socket-timeout",
     "30",
+    "--encoding",
+    "utf-8",
     ...jsRuntimeArgs(),
     "-f",
     formatSelector,

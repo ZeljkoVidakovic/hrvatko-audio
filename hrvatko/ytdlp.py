@@ -240,6 +240,8 @@ def download_command(
         "3",
         "--socket-timeout",
         "30",
+        "--encoding",
+        "utf-8",
         *js_runtime_args(),
         "-f",
         format_selector,
@@ -401,7 +403,30 @@ def looks_like_thumbnail_failure(output: str) -> bool:
     return "thumbnail" in lowered and ("error" in lowered or "unable" in lowered or "failed" in lowered)
 
 
-def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path | None:
+MEDIA_EXTS = {".mp3", ".m4a", ".opus", ".webm", ".flac", ".ogg", ".wav", ".aac", ".mp4", ".mkv", ".mov", ".m4v"}
+
+
+def list_media_files(output_dir: Path) -> set[Path]:
+    found: set[Path] = set()
+    if not output_dir.exists():
+        return found
+    for path in output_dir.rglob("*"):
+        try:
+            if path.is_file() and path.suffix.lower() in MEDIA_EXTS:
+                found.add(path.resolve())
+        except OSError:
+            continue
+    return found
+
+
+def find_output_file(
+    output_dir: Path,
+    track: Track,
+    hinted: str = "",
+    existing: set[Path] | None = None,
+    started_at: float | None = None,
+    assigned: set[Path] | None = None,
+) -> Path | None:
     if hinted:
         path = Path(hinted)
         if path.is_file():
@@ -409,14 +434,36 @@ def find_output_file(output_dir: Path, track: Track, hinted: str = "") -> Path |
     search_root = output_dir
     if track.is_playlist_track:
         search_root = output_dir / sanitize_folder_name(track.playlist_title)
-    if not search_root.exists():
-        return None
-    stem_hint = track.title
-    candidates = sorted(search_root.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
-    audio_exts = {".mp3", ".m4a", ".opus", ".webm", ".flac", ".ogg", ".wav", ".aac", ".mp4", ".mkv", ".mov", ".m4v"}
-    for path in candidates:
-        if path.suffix.lower() in audio_exts and stem_hint[:20].lower() in path.stem.lower():
-            return path
+    audio_exts = MEDIA_EXTS
+    taken = {item.resolve() for item in (assigned or set())}
+    if search_root.exists():
+        stem_hint = track.title
+        candidates = sorted(search_root.glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in candidates:
+            try:
+                resolved = path.resolve()
+            except OSError:
+                continue
+            if resolved in taken:
+                continue
+            if path.suffix.lower() in audio_exts and stem_hint[:20].lower() in path.stem.lower():
+                return path
+    newest: list[tuple[float, Path]] = []
+    for path in list_media_files(output_dir):
+        if path in taken:
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        is_new = existing is None or path not in existing
+        recent = started_at is None or mtime + 1.5 >= started_at
+        if not is_new and not recent:
+            continue
+        newest.append((mtime, path))
+    if newest:
+        newest.sort(key=lambda item: item[0], reverse=True)
+        return newest[0][1]
     return None
 
 

@@ -1,6 +1,11 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { utf8ChildEnv } from "@/lib/proc";
 import { expandArgs, runCapture, type CookieBrowser } from "@/lib/ytdlp";
+
+export function discoverUtf8Env() {
+  return utf8ChildEnv();
+}
 
 export type DiscoveredVideo = {
   title: string;
@@ -198,7 +203,7 @@ export async function fetchHtml(url: string): Promise<string> {
   }
   const response = await fetch(url, {
     redirect: "follow",
-    headers: { "User-Agent": "HrvatkoMP3Downloader/0.3.2", Accept: "text/html,application/xhtml+xml" },
+    headers: { "User-Agent": "HrvatkoMP3Downloader/0.3.3", Accept: "text/html,application/xhtml+xml" },
     signal: AbortSignal.timeout(15000),
   });
   const buffer = Buffer.from(await response.arrayBuffer());
@@ -216,6 +221,10 @@ export async function discoverUrl(
   let lastError = "";
   for (const extractorArgs of [undefined, "youtube:player_client=default,web,android"]) {
     try {
+      const utf8Env = discoverUtf8Env();
+      if (utf8Env.PYTHONUTF8 !== "1" || utf8Env.PYTHONIOENCODING !== "utf-8") {
+        throw new Error("yt-dlp discovery must run with UTF-8 stdio.");
+      }
       const result = await runCapture(ytdlp, ["-J", ...expandArgs(url, browser, extractorArgs, cookiesFile).filter((arg) => arg !== "--dump-json")], 60000);
       const videos = videosFromDump(result.stdout, url);
       if (videos.length) return { videos, error: "" };

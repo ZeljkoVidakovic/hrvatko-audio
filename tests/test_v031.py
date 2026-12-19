@@ -33,10 +33,10 @@ def _node_eval(script: str) -> str:
 
 class VersionTests(unittest.TestCase):
     def test_version_is_031(self):
-        self.assertEqual(__version__, "0.3.2")
-        self.assertIn('"version": "0.3.2"', (WEB / "package.json").read_text(encoding="utf-8"))
-        self.assertIn('"version": "0.3.2"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
-        self.assertIn('APP_VERSION = "0.3.2"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
+        self.assertEqual(__version__, "0.3.3")
+        self.assertIn('"version": "0.3.3"', (WEB / "package.json").read_text(encoding="utf-8"))
+        self.assertIn('"version": "0.3.3"', (WEB / "package-lock.json").read_text(encoding="utf-8"))
+        self.assertIn('APP_VERSION = "0.3.3"', (WEB / "src" / "lib" / "updates.ts").read_text(encoding="utf-8"))
 
 
 class TranslationTests(unittest.TestCase):

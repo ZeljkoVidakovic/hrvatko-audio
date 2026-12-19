@@ -35,10 +35,17 @@ export type DownloadRecord = {
 };
 
 const ACTIVE_MS = 5 * 60 * 1000;
+export const HARD_DOWNLOAD_CAP = 200;
 const DEFAULT_SETTINGS: AdminSettings = {
   maxDownloadsPerSession: 0,
   updatedAt: new Date(0).toISOString(),
 };
+
+export function effectiveDownloadLimit(adminLimit = loadAdminSettings().maxDownloadsPerSession): number {
+  const limit = Number(adminLimit);
+  if (Number.isFinite(limit) && limit > 0) return Math.min(HARD_DOWNLOAD_CAP, Math.floor(limit));
+  return HARD_DOWNLOAD_CAP;
+}
 
 function emptyAnalytics(): AnalyticsState {
   return { totalVisits: 0, uniqueVisitors: 0, totalDownloads: 0, sessions: {} };
@@ -88,16 +95,17 @@ export function historyPath(): string {
 export function loadAdminSettings(): AdminSettings {
   const parsed = readJson<Partial<AdminSettings>>(settingsPath(), DEFAULT_SETTINGS);
   const max = Number(parsed.maxDownloadsPerSession);
+  const floored = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0;
   return {
-    maxDownloadsPerSession: Number.isFinite(max) && max > 0 ? Math.floor(max) : 0,
+    maxDownloadsPerSession: floored > HARD_DOWNLOAD_CAP ? HARD_DOWNLOAD_CAP : floored,
     updatedAt: typeof parsed.updatedAt === "string" && parsed.updatedAt ? parsed.updatedAt : DEFAULT_SETTINGS.updatedAt,
   };
 }
 
 export function saveAdminSettings(input: { maxDownloadsPerSession?: unknown }): AdminSettings {
   const raw = Number(input.maxDownloadsPerSession);
-  if (!Number.isFinite(raw) || raw < 0 || raw > 100_000) {
-    throw new Error("Download limit must be 0 (unlimited) or a positive whole number.");
+  if (!Number.isFinite(raw) || raw < 0 || raw > HARD_DOWNLOAD_CAP || Math.floor(raw) !== raw) {
+    throw new Error("Download limit must be 0 (unlimited up to 200) or a whole number from 1 to 200.");
   }
   const next: AdminSettings = {
     maxDownloadsPerSession: Math.floor(raw),
@@ -150,8 +158,7 @@ export function sessionDownloadedCount(sid: string): number {
 }
 
 export function remainingDownloads(sid: string, activeCount = 0): number | null {
-  const limit = loadAdminSettings().maxDownloadsPerSession;
-  if (limit <= 0) return null;
+  const limit = effectiveDownloadLimit();
   return Math.max(0, limit - sessionDownloadedCount(sid) - Math.max(0, activeCount));
 }
 
@@ -235,6 +242,7 @@ export function publicLimitState(sid: string, activeCount = 0) {
   const remaining = remainingDownloads(sid, activeCount);
   return {
     maxDownloadsPerSession: settings.maxDownloadsPerSession,
+    effectiveLimit: effectiveDownloadLimit(settings.maxDownloadsPerSession),
     updatedAt: settings.updatedAt,
     sessionDownloadedCount: used,
     remainingDownloads: remaining,
