@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QComboBox,
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from hrvatko.binaries import check_binaries
+from hrvatko.setup_binaries import auto_setup_enabled
 from hrvatko.hub30 import CONTACT_EMAIL
 from hrvatko.config import save_config
 from hrvatko.resources import app_icon_file
@@ -124,6 +127,10 @@ class SettingsDialog(QDialog):
         form.addRow(self.delay_label, self.delay)
 
         layout.addLayout(form)
+        self.install_tools_btn = QPushButton()
+        self.install_tools_btn.setObjectName("primaryButton")
+        self.install_tools_btn.clicked.connect(self._install_tools)
+        layout.addWidget(self.install_tools_btn)
         self.contact_label = QLabel()
         self.contact_email = QLabel(f'<a href="mailto:{CONTACT_EMAIL}">{CONTACT_EMAIL}</a>')
         self.contact_email.setOpenExternalLinks(True)
@@ -192,6 +199,8 @@ class SettingsDialog(QDialog):
         self.tabs.setTabText(1, t("tab_youtube"))
         self.tabs.setTabText(2, t("tab_instructions"))
         self.intro.setText(t("settings_intro"))
+        self.install_tools_btn.setText(t("install_repair_tools"))
+        self.install_tools_btn.setVisible(sys.platform == "win32" or auto_setup_enabled())
         self.concurrent_label.setText(t("concurrent"))
         self.concurrency.setToolTip(t("concurrent_tip"))
         self.delay_label.setText(t("delay"))
@@ -252,6 +261,16 @@ class SettingsDialog(QDialog):
         layout.addWidget(edit, 1)
         layout.addWidget(browse)
         return row
+
+    def _install_tools(self) -> None:
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "start_tool_setup"):
+            parent.start_tool_setup(force=True)
+            binaries = check_binaries(self.ytdlp_edit.text().strip(), self.ffmpeg_edit.text().strip())
+            if binaries.ytdlp and not self.ytdlp_edit.text().strip():
+                self.ytdlp_edit.setPlaceholderText(binaries.ytdlp)
+            if binaries.ffmpeg and not self.ffmpeg_edit.text().strip():
+                self.ffmpeg_edit.setPlaceholderText(binaries.ffmpeg)
 
     def _browse(self, edit: QLineEdit, kind: str) -> None:
         if kind == "cookies":

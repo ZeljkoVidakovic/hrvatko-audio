@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,7 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from hrvatko import __app_name__, __version__
-from hrvatko.binaries import check_binaries
+from hrvatko.binaries import check_binaries, ytdlp_self_update_target
+from hrvatko.setup_binaries import auto_setup_enabled
 from hrvatko.config import increment_total_downloads, load_config, save_config, should_show_donate_toast
 from hrvatko.discover import DiscoveredVideo, discovery_action
 from hrvatko.errors import classify_error, short_status
@@ -53,6 +55,7 @@ from hrvatko.ui.update_overlay import UpdateOverlay
 from hrvatko.update_gate import should_show_update_overlay
 from hrvatko.ui.queue_page import QueuePage
 from hrvatko.ui.settings_dialog import SettingsDialog
+from hrvatko.ui.setup_dialog import SetupDialog
 from hrvatko.ui.tab_bar import StatusTabBar
 from hrvatko.ui.video_picker import VideoPickerDialog
 from hrvatko.updates import EXE_URL, NOTES_URL
@@ -107,6 +110,8 @@ class MainWindow(QMainWindow):
         self._pending_discoveries: list[tuple[str, list[DiscoveredVideo]]] = []
         self.update_worker: UpdateWorker | None = None
         self.release_worker: ReleaseCheckWorker | None = None
+        self.setup_dialog: SetupDialog | None = None
+        self._setup_running = False
         self._release_manual = False
         self.pool = SlotPool(int(self.config.get("concurrency", 2)))
         self.binaries = check_binaries(
@@ -212,8 +217,11 @@ class MainWindow(QMainWindow):
         banner_layout = QHBoxLayout(self.banner)
         self.banner_label = QLabel()
         self.banner_label.setWordWrap(True)
+        self.banner_install = QPushButton()
+        self.banner_install.setObjectName("primaryButton")
         self.banner_settings = QPushButton()
         banner_layout.addWidget(self.banner_label, 1)
+        banner_layout.addWidget(self.banner_install)
         banner_layout.addWidget(self.banner_settings)
         layout.addWidget(self.banner)
 
@@ -343,6 +351,7 @@ class MainWindow(QMainWindow):
     def _connect(self) -> None:
         self.browse_btn.clicked.connect(self._browse_folder)
         self.settings_btn.clicked.connect(lambda: self._open_settings(0))
+        self.banner_install.clicked.connect(lambda: self.start_tool_setup(force=True))
         self.banner_settings.clicked.connect(lambda: self._open_settings(0))
         self.youtube_btn.clicked.connect(lambda: self._open_settings(1))
         self.check_updates_btn.clicked.connect(lambda: self._check_release(manual=True))
@@ -368,7 +377,10 @@ class MainWindow(QMainWindow):
         self.check_updates_btn.setText(t("check_updates"))
         self.download_app_btn.setText(t("download_desktop"))
         self.donate_btn.setText(t("donate"))
+        self.banner_install.setText(t("install_repair_tools"))
         self.banner_settings.setText(t("open_settings"))
+        if hasattr(self, "setup_dialog") and self.setup_dialog is not None:
+            self.setup_dialog.retranslate()
         self.mode_tabs.setTabText(0, t("mode_music"))
         self.mode_tabs.setTabText(1, t("mode_video"))
         self.mode_tabs.setTabText(2, t("mode_anywhere"))
@@ -454,11 +466,44 @@ class MainWindow(QMainWindow):
             version = self.binaries.ffmpeg_version or "found"
             self._append_log(f"ffmpeg: {self.binaries.ffmpeg} ({version})")
         if not self.binaries.ok:
+            if self._should_auto_setup():
+                self.start_tool_setup(force=False)
+                return
             message = self.binaries.missing_message()
             if ui_is_headless() or not self.isVisible():
                 self._append_log(message)
             else:
                 QMessageBox.warning(self, __app_name__, message)
+
+    def _should_auto_setup(self) -> bool:
+        if ui_is_headless() and not auto_setup_enabled():
+            return False
+        return auto_setup_enabled()
+
+    def start_tool_setup(self, force: bool = False) -> None:
+        if self._setup_running:
+            return
+        self._setup_running = True
+        dialog = SetupDialog(self, force=force)
+        self.setup_dialog = dialog
+        dialog.start_setup()
+        accepted = dialog.exec() == SetupDialog.DialogCode.Accepted
+        self._setup_running = False
+        self.binaries = check_binaries(
+            self.config.get("ytdlp_path", ""),
+            self.config.get("ffmpeg_path", ""),
+        )
+        self._refresh_binary_banner()
+        if accepted and self.binaries.ok:
+            if self.binaries.ytdlp:
+                version = self.binaries.ytdlp_version or "found"
+                self._append_log(f"yt-dlp: {self.binaries.ytdlp} ({version})")
+            if self.binaries.ffmpeg:
+                version = self.binaries.ffmpeg_version or "found"
+                self._append_log(f"ffmpeg: {self.binaries.ffmpeg} ({version})")
+            self._append_log(t("setup_ready"))
+        elif not self.binaries.ok:
+            self._append_log(self.binaries.missing_message())
 
     def _startup_release_check(self) -> None:
         if ui_is_headless() or not self.isVisible():
@@ -470,6 +515,7 @@ class MainWindow(QMainWindow):
             self.banner.hide()
         else:
             self.banner_label.setText(self.binaries.missing_message())
+            self.banner_install.setVisible(sys.platform == "win32" or auto_setup_enabled())
             self.banner.show()
 
     def _refresh_youtube_badge(self) -> None:
@@ -838,8 +884,16 @@ class MainWindow(QMainWindow):
         )
         self._refresh_binary_banner()
         if not self.binaries.ok:
-            QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
-            return None
+            if self._should_auto_setup() or auto_setup_enabled():
+                self.start_tool_setup(force=False)
+                self.binaries = check_binaries(
+                    self.config.get("ytdlp_path", ""),
+                    self.config.get("ffmpeg_path", ""),
+                )
+                self._refresh_binary_banner()
+            if not self.binaries.ok:
+                QMessageBox.warning(self, __app_name__, self.binaries.missing_message())
+                return None
         self._persist_from_controls()
         output = Path(self.folder_edit.text().strip())
         try:
@@ -1113,7 +1167,7 @@ class MainWindow(QMainWindow):
         if self.update_worker and self.update_worker.isRunning():
             return
         self.update_btn.setEnabled(False)
-        worker = UpdateWorker(self.binaries.ytdlp, self)
+        worker = UpdateWorker(ytdlp_self_update_target(self.binaries.ytdlp), self)
         worker.log.connect(self._append_log)
         worker.finished_text.connect(self._on_update_finished)
         self.update_worker = worker
@@ -1200,4 +1254,6 @@ class MainWindow(QMainWindow):
             self.release_worker.wait(2500)
         if self.update_worker and self.update_worker.isRunning():
             self.update_worker.wait(2500)
+        if self.setup_dialog and self.setup_dialog.worker and self.setup_dialog.worker.isRunning():
+            self.setup_dialog.worker.wait(2500)
         super().closeEvent(event)

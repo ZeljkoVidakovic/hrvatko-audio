@@ -180,6 +180,11 @@ const EN: Record<string, string> = {
   archive_prompt_many: "{count} songs are already in your downloaded list (`downloaded.txt`). Would you still like to download them?",
   archive_download_anyway: "Download anyway",
   archive_skip: "Skip",
+  install_repair_tools: "Install / Repair Tools",
+  setup_title: "First-time setup",
+  setup_subtitle: "Downloading required audio tools (yt-dlp & FFmpeg) automatically — please wait...",
+  setup_retry: "Retry Setup",
+  setup_ready: "Ready!",
   instructions_html:
     "<h2>How to use Hrvatko MP3 Downloader</h2><p><b>Playlists and single songs.</b> Paste one URL per line and click Add to Queue. Each playlist opens its own tab. Single songs go to Singles. Several tabs can download at once, up to the global limit.</p><p><b>Tab colors.</b> Pulsing cyan means downloading. Red means stopped or failed. Green means every track finished.</p><p><b>YouTube sign-in.</b> On the web app, open Settings and upload cookies.txt, then Test Sign-In. This helps with age-restricted videos and 403 blocks. Private or deleted videos owned by other people cannot be downloaded.</p><p><b>Formats.</b> MP3 320 is the default. Original keeps M4A or Opus. FLAC is lossless. downloaded.txt skips songs already saved. Update yt-dlp when downloads start failing.</p><p><b>Music, Video, and Video from anywhere.</b> Music downloads YouTube audio. Video downloads YouTube videos as MP4 with a quality selector. Video from anywhere searches a video or webpage URL and lets you pick from a list when more than one video is found.</p>",
 };
@@ -364,6 +369,11 @@ const HR: Record<string, string> = {
   archive_prompt_many: "{count} pjesama je već na vašem popisu preuzetih (`downloaded.txt`). Želite li ih ipak ponovno preuzeti?",
   archive_download_anyway: "Preuzmi svejedno",
   archive_skip: "Preskoči",
+  install_repair_tools: "Instaliraj / popravi alate",
+  setup_title: "Prvo postavljanje",
+  setup_subtitle: "Automatsko preuzimanje potrebnih alata (yt-dlp i FFmpeg) — pričekajte trenutak...",
+  setup_retry: "Pokušaj ponovno",
+  setup_ready: "Spremno!",
   instructions_html:
     "<h2>Kako koristiti Hrvatko MP3 Downloader</h2><p><b>Playliste i pojedinačne pjesme.</b> Zalijepite jedan URL po retku i kliknite Dodaj u red. Svaka playlista otvara vlastitu karticu. Pojedinačne pjesme idu na Pojedinačno. Više kartica može se preuzimati odjednom, do ukupnog ograničenja.</p><p><b>Boje kartica.</b> Pulsirajuća cijan znači preuzimanje. Crvena znači zaustavljeno ili neuspjelo. Zelena znači da su sve pjesme gotove.</p><p><b>Prijava na YouTube.</b> U web aplikaciji otvorite Postavke i učitajte cookies.txt, zatim Provjeri prijavu. To pomaže kod dobnog ograničenja i greške 403. Privatni ili obrisani videozapisi drugih korisnika ne mogu se preuzeti.</p><p><b>Formati.</b> MP3 320 je zadani format. Izvorni zadržava M4A ili Opus. FLAC je bez gubitaka. downloaded.txt preskače već spremljene pjesme. Ažurirajte yt-dlp kad preuzimanja počnu padati.</p><p><b>Glazba, Video i Video s bilo koje stranice.</b> Glazba preuzima YouTube audio. Video preuzima YouTube videozapise kao MP4 s odabirom kvalitete. Video s bilo koje stranice pretražuje URL videozapisa ili web stranice i nudi popis kad ih je pronađeno više.</p>",
 };

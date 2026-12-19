@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { resolveJsRuntime } from "@/lib/binaries";
 import { downloadSpawnOptions, killProcessTree } from "@/lib/proc";
 
 export type AudioFormat = "mp3" | "original" | "flac";
@@ -106,7 +107,10 @@ function cookieArgs(browser: CookieBrowser, cookiesFile = ""): string[] {
 }
 
 function jsRuntimeArgs(): string[] {
-  return ["--js-runtimes", "node"];
+  const runtime = resolveJsRuntime();
+  if (!runtime) return [];
+  if (runtime.name === "deno") return ["--js-runtimes", "deno"];
+  return ["--no-js-runtimes", "--js-runtimes", runtime.name];
 }
 
 export function expandArgs(

@@ -37,8 +37,9 @@ Paste one or more URLs, expand playlists into individual tracks, and download wi
 
 - Windows 10/11 (the app also runs on Linux/macOS for development)
 - Python 3.10 or newer
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) on PATH, or `yt-dlp.exe` selected in Settings
-- [FFmpeg](https://ffmpeg.org/download.html) on PATH, or `ffmpeg.exe` selected in Settings
+- On a fresh Windows PC, the desktop app downloads `yt-dlp` and FFmpeg automatically on first launch
+- Optional: [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) on PATH, or `yt-dlp.exe` selected in Settings
+- Optional: [FFmpeg](https://ffmpeg.org/download.html) on PATH, or `ffmpeg.exe` selected in Settings
 
 ## Web app
 
@@ -63,7 +64,7 @@ python main.py
 
 Or double-click `run.bat` after installing the requirements.
 
-On first launch the app looks for `yt-dlp` and `ffmpeg`. If either is missing, a banner and dialog explain how to install them or browse to the `.exe` files.
+On first launch the Windows app looks for `yt-dlp` and `ffmpeg`. If either is missing, it downloads portable copies into `%LOCALAPPDATA%\HrvatkoDownloader\bin` with no extra clicks and no admin prompt. If that download fails, it tries a silent WinGet install. You can also use **Install / Repair Tools** or browse to the `.exe` files in Settings.
 
 The last output folder and other options are stored in:
 
