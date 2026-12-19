@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
+from hrvatko.net import build_ssl_context
 from hrvatko.self_update import (
     PORTABLE_EXE_NAME,
     SETUP_EXE_NAME,
@@ -59,7 +60,7 @@ def fetch_sha256sums(url: str, timeout: float = 20.0) -> dict[str, str]:
         return {}
     request = Request(url, headers={"User-Agent": "HrvatkoMP3Downloader", "Accept": "text/plain"})
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout, context=build_ssl_context()) as response:
             text = response.read().decode("utf-8", errors="replace")
     except Exception:
         return {}

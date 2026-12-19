@@ -35,6 +35,7 @@ from hrvatko.ytdlp import (
     looks_like_thumbnail_failure,
     parse_progress_line,
     run_expand,
+    load_archive_ids,
     tracks_from_dump_lines,
 )
 
@@ -532,6 +533,8 @@ class DownloadManager(QObject):
         self.pool = pool
         self._tracks: dict[str, Track] = {}
         self._pending: list[str] = []
+        self._pending_ids: set[str] = set()
+        self._archive_ids: set[str] = set()
         self._workers: dict[str, DownloadWorker] = {}
         self._options: DownloadOptions | None = None
         self._delay = 2.5
@@ -554,6 +557,10 @@ class DownloadManager(QObject):
             for track in tracks
             if track.status in {TrackStatus.QUEUED, TrackStatus.FAILED}
         ]
+        self._pending_ids = set(self._pending)
+        self._archive_ids = set()
+        if self._options and self._options.use_archive:
+            self._archive_ids = load_archive_ids(self._options.output_dir)
         for uid in self._pending:
             track = self._tracks[uid]
             if track.status == TrackStatus.FAILED:
@@ -584,6 +591,7 @@ class DownloadManager(QObject):
         self._stopped_by_user = True
         self._paused = False
         self._pending.clear()
+        self._pending_ids.clear()
         for worker in list(self._workers.values()):
             worker.stop()
         self.log.emit("Stopping downloads...")
@@ -598,8 +606,10 @@ class DownloadManager(QObject):
         return self._stopped_by_user and not self._running
 
     def cancel_track(self, uid: str) -> None:
-        if uid in self._pending:
-            self._pending.remove(uid)
+        if uid in self._pending_ids or uid in self._pending:
+            self._pending_ids.discard(uid)
+            if uid in self._pending:
+                self._pending.remove(uid)
         self._tracks.pop(uid, None)
         worker = self._workers.get(uid)
         if worker:
@@ -619,6 +629,7 @@ class DownloadManager(QObject):
             if not self.pool.acquire():
                 break
             uid = self._pending.pop(0)
+            self._pending_ids.discard(uid)
             track = self._tracks.get(uid)
             if not track or track.status == TrackStatus.DONE:
                 self.pool.release()

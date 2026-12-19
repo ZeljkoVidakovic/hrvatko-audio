@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
+from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QHBoxLayout,
     QHeaderView,
@@ -13,6 +14,9 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -22,11 +26,14 @@ from PySide6.QtWidgets import (
 from hrvatko.i18n import status_text, t
 from hrvatko.models import ACTIVE_STATUSES, Track, TrackStatus
 from hrvatko.sizes import apply_estimate, format_size, queue_size_bytes
-from hrvatko.ui.styles import ERR, INFO, MUTED, OK, WARN
+from hrvatko.ui.styles import ACCENT, BORDER, ERR, INFO, MUTED, OK, TEXT, WARN
 from hrvatko.ytdlp import quality_label
 
-INSERT_CHUNK = 40
+INSERT_CHUNK = 80
+BULK_INSERT_THRESHOLD = 100
+SORT_DEBOUNCE_MS = 150
 UID_ROLE = Qt.ItemDataRole.UserRole
+PROGRESS_ROLE = Qt.ItemDataRole.UserRole + 1
 SORTABLE_COLUMNS = {1: "title", 3: "progress", 5: "status"}
 
 STATUS_COLORS = {
@@ -48,6 +55,44 @@ STATUS_ORDER = {
 }
 
 
+class ProgressDelegate(QStyledItemDelegate):
+    """Paint a progress bar in the table cell without creating a QWidget per row."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:  # noqa: N802
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+
+        raw = index.data(PROGRESS_ROLE)
+        if raw is None:
+            raw = index.data(Qt.ItemDataRole.DisplayRole)
+        try:
+            percent = max(0, min(100, int(raw or 0)))
+        except (TypeError, ValueError):
+            percent = 0
+
+        rect = option.rect.adjusted(8, 8, -8, -8)
+        if rect.width() <= 2 or rect.height() <= 2:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(BORDER)))
+        painter.setBrush(QColor("#12151d"))
+        painter.drawRoundedRect(rect, 4, 4)
+        if percent > 0:
+            fill = QRect(rect)
+            fill.setWidth(max(2, int(rect.width() * percent / 100)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(ACCENT))
+            painter.drawRoundedRect(fill, 4, 4)
+        painter.setPen(QColor(TEXT))
+        painter.drawText(option.rect, Qt.AlignmentFlag.AlignCenter, f"{percent}%")
+        painter.restore()
+
+
 class QueuePage(QWidget):
     start_requested = Signal(str)
     pause_requested = Signal(str)
@@ -65,6 +110,7 @@ class QueuePage(QWidget):
         self.kind = kind
         self.name = name
         self.tracks: list[Track] = []
+        self.track_by_uid: dict[str, Track] = {}
         self.row_by_uid: dict[str, int] = {}
         self.format_key = "mp3"
         self.media_kind = "audio"
@@ -76,6 +122,11 @@ class QueuePage(QWidget):
         self._batch_total = 0
         self._batch_on_progress = None
         self._batch_on_done = None
+        self._batch_sorting_was_enabled = False
+        self._sort_timer = QTimer(self)
+        self._sort_timer.setSingleShot(True)
+        self._sort_timer.setInterval(SORT_DEBOUNCE_MS)
+        self._sort_timer.timeout.connect(self._apply_deferred_sort)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
@@ -124,6 +175,9 @@ class QueuePage(QWidget):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.setSortingEnabled(False)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.progress_delegate = ProgressDelegate(self.table)
+        self.table.setItemDelegateForColumn(3, self.progress_delegate)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -148,6 +202,7 @@ class QueuePage(QWidget):
         self.open_btn.clicked.connect(self.open_requested.emit)
         self.active_first_check.toggled.connect(self._on_active_first_toggled)
         self.table.customContextMenuRequested.connect(self._context_menu)
+        self.table.cellClicked.connect(self._on_cell_clicked)
         QShortcut(QKeySequence.StandardKey.Delete, self.table, self.remove_selected)
         self.retranslate()
 
@@ -165,8 +220,14 @@ class QueuePage(QWidget):
         self.overall_bar.setFormat(t("overall"))
         self._refresh_headers()
         self.refresh_summary()
-        for row, track in enumerate(self._visible_tracks()):
-            self._write_status(row, track)
+        for row in range(self.table.rowCount()):
+            uid = self.uid_for_row(row)
+            track = self.track(uid)
+            if track is not None:
+                self._write_status(row, track)
+                remove_item = self.table.item(row, 7)
+                if remove_item:
+                    remove_item.setToolTip(t("remove"))
 
     def _header_label(self, column: int, text: str) -> str:
         if self._sort_column != column:
@@ -227,15 +288,29 @@ class QueuePage(QWidget):
         self.active_first_changed.emit(self._active_first)
         self.rebuild()
 
+    def _needs_status_sort(self) -> bool:
+        return self._active_first or self._sort_column in {3, 5}
+
+    def _schedule_status_sort(self) -> None:
+        if self._needs_status_sort():
+            self._sort_timer.start()
+
+    def _apply_deferred_sort(self) -> None:
+        self._refresh_order()
+
     def _refresh_order(self) -> None:
         displayed = [self.uid_for_row(row) for row in range(self.table.rowCount())]
         wanted = [track.uid for track in self._display_tracks()]
         if displayed != wanted:
             self.rebuild()
 
+    def _remember_track(self, track: Track) -> None:
+        self.tracks.append(track)
+        self.track_by_uid[track.uid] = track
+
     def add_track(self, track: Track) -> None:
         apply_estimate(track, self.format_key)
-        self.tracks.append(track)
+        self._remember_track(track)
         if self._active_first or self._sort_column is not None:
             self.rebuild()
         else:
@@ -248,16 +323,16 @@ class QueuePage(QWidget):
             if on_done:
                 on_done()
             return
-        if len(items) <= INSERT_CHUNK:
-            self.table.setUpdatesEnabled(False)
+        if len(items) <= BULK_INSERT_THRESHOLD:
+            self._begin_bulk_update()
             try:
                 for track in items:
                     apply_estimate(track, self.format_key)
-                    self.tracks.append(track)
+                    self._remember_track(track)
                     self._append_row(track)
                 self.refresh_summary()
             finally:
-                self.table.setUpdatesEnabled(True)
+                self._end_bulk_update()
             if self._active_first or self._sort_column is not None:
                 self.rebuild()
             if on_progress:
@@ -270,15 +345,25 @@ class QueuePage(QWidget):
         self._batch_total = len(items)
         self._batch_on_progress = on_progress
         self._batch_on_done = on_done
-        self.table.setUpdatesEnabled(False)
+        self._begin_bulk_update()
         self._insert_next_chunk()
+
+    def _begin_bulk_update(self) -> None:
+        self._batch_sorting_was_enabled = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
+        self.table.setUpdatesEnabled(False)
+
+    def _end_bulk_update(self) -> None:
+        self.table.setUpdatesEnabled(True)
+        self.table.setSortingEnabled(self._batch_sorting_was_enabled)
+        self.table.viewport().update()
 
     def _insert_next_chunk(self) -> None:
         chunk = self._batch_queue[:INSERT_CHUNK]
         self._batch_queue = self._batch_queue[INSERT_CHUNK:]
         for track in chunk:
             apply_estimate(track, self.format_key)
-            self.tracks.append(track)
+            self._remember_track(track)
             self._append_row(track)
         self._batch_done += len(chunk)
         self.refresh_summary()
@@ -287,8 +372,7 @@ class QueuePage(QWidget):
         if self._batch_queue:
             QTimer.singleShot(0, self._insert_next_chunk)
             return
-        self.table.setUpdatesEnabled(True)
-        self.table.viewport().update()
+        self._end_bulk_update()
         if self._active_first or self._sort_column is not None:
             self.rebuild()
         done = self._batch_on_done
@@ -298,21 +382,23 @@ class QueuePage(QWidget):
             done()
 
     def track(self, uid: str) -> Track | None:
-        for item in self.tracks:
-            if item.uid == uid:
-                return item
-        return None
+        return self.track_by_uid.get(uid)
 
     def rebuild(self) -> None:
+        self._sort_timer.stop()
+        sorting_was_enabled = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
         self.table.setUpdatesEnabled(False)
         try:
             self.table.setRowCount(0)
             self.row_by_uid.clear()
+            self.track_by_uid = {track.uid: track for track in self.tracks}
             for track in self._display_tracks():
                 self._append_row(track)
             self.refresh_summary()
         finally:
             self.table.setUpdatesEnabled(True)
+            self.table.setSortingEnabled(sorting_was_enabled)
 
     def set_busy(self, busy: bool, paused: bool = False) -> None:
         self.start_btn.setEnabled(not busy)
@@ -332,9 +418,7 @@ class QueuePage(QWidget):
         track.eta = eta
         if quality:
             track.quality = quality
-        bar = self.table.cellWidget(row, 3)
-        if isinstance(bar, QProgressBar):
-            bar.setValue(int(percent))
+        self._write_progress(row, track)
         eta_text = t("eta", eta=eta) if eta else ""
         speed_item = self.table.item(row, 4)
         if speed_item:
@@ -343,8 +427,6 @@ class QueuePage(QWidget):
             quality_item = self.table.item(row, 2)
             if quality_item:
                 quality_item.setText(quality)
-        if self._active_first or self._sort_column == 3:
-            self._refresh_order()
         self.refresh_summary()
 
     def apply_status(self, uid: str, status: str, error: str) -> None:
@@ -352,19 +434,15 @@ class QueuePage(QWidget):
         row = self.row_by_uid.get(uid)
         if track is None or row is None:
             return
+        previous = track.status
         track.status = TrackStatus(status)
         track.error = error
         self._write_status(row, track)
-        if self._active_first or self._sort_column in {3, 5}:
-            self._refresh_order()
-            row = self.row_by_uid.get(uid)
-            if row is None:
-                return
         if track.status == TrackStatus.DONE:
             track.progress = 100
-            bar = self.table.cellWidget(row, 3)
-            if isinstance(bar, QProgressBar):
-                bar.setValue(100)
+            self._write_progress(row, track)
+        if track.status != previous:
+            self._schedule_status_sort()
         self.refresh_summary()
 
     def apply_note(self, uid: str, ok: bool, note: str) -> None:
@@ -415,6 +493,17 @@ class QueuePage(QWidget):
         progress = sum(track.progress if track.status != TrackStatus.DONE else 100 for track in self.tracks)
         self.overall_bar.setValue(int(progress / total))
 
+    def _write_progress(self, row: int, track: Track) -> None:
+        percent = int(track.progress if track.status != TrackStatus.DONE else 100)
+        progress_item = self.table.item(row, 3)
+        if progress_item is None:
+            progress_item = QTableWidgetItem("")
+            progress_item.setData(UID_ROLE, track.uid)
+            self.table.setItem(row, 3, progress_item)
+        progress_item.setData(Qt.ItemDataRole.DisplayRole, percent)
+        progress_item.setData(PROGRESS_ROLE, percent)
+        self.table.viewport().update()
+
     def _append_row(self, track: Track) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
@@ -428,13 +517,11 @@ class QueuePage(QWidget):
         self.table.setItem(row, 1, title_item)
         fmt = quality_label(self.media_kind, self.format_key)
         self.table.setItem(row, 2, QTableWidgetItem(track.quality or fmt))
-        bar = QProgressBar()
-        bar.setRange(0, 100)
-        bar.setValue(int(track.progress))
-        self.table.setCellWidget(row, 3, bar)
         progress_item = QTableWidgetItem("")
         progress_item.setData(UID_ROLE, track.uid)
-        progress_item.setData(Qt.ItemDataRole.DisplayRole, int(track.progress))
+        percent = int(track.progress if track.status != TrackStatus.DONE else 100)
+        progress_item.setData(Qt.ItemDataRole.DisplayRole, percent)
+        progress_item.setData(PROGRESS_ROLE, percent)
         self.table.setItem(row, 3, progress_item)
         self.table.setItem(row, 4, QTableWidgetItem(""))
         status_item = QTableWidgetItem("")
@@ -443,11 +530,11 @@ class QueuePage(QWidget):
         error_item = QTableWidgetItem(track.error)
         error_item.setToolTip(track.error)
         self.table.setItem(row, 6, error_item)
-        remove = QPushButton("×")
-        remove.setToolTip(t("remove"))
-        remove.setFixedWidth(32)
-        remove.clicked.connect(lambda _checked=False, uid=track.uid: self.remove_requested.emit(self.queue_id, [uid]))
-        self.table.setCellWidget(row, 7, remove)
+        remove_item = QTableWidgetItem("×")
+        remove_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        remove_item.setToolTip(t("remove"))
+        remove_item.setData(UID_ROLE, track.uid)
+        self.table.setItem(row, 7, remove_item)
         self._write_status(row, track)
         self.table.setRowHeight(row, 32)
 
@@ -478,6 +565,7 @@ class QueuePage(QWidget):
     def remove_uids(self, uids: list[str]) -> None:
         drop = set(uids)
         self.tracks = [track for track in self.tracks if track.uid not in drop]
+        self.track_by_uid = {track.uid: track for track in self.tracks}
         self.rebuild()
 
     def failed_uids(self) -> list[str]:
@@ -493,6 +581,13 @@ class QueuePage(QWidget):
             self._sort_desc = False
         self._refresh_headers()
         self.rebuild()
+
+    def _on_cell_clicked(self, row: int, column: int) -> None:
+        if column != 7:
+            return
+        uid = self.uid_for_row(row)
+        if uid:
+            self.remove_requested.emit(self.queue_id, [uid])
 
     def _context_menu(self, pos) -> None:
         menu = QMenu(self)
@@ -513,6 +608,4 @@ class QueuePage(QWidget):
         if error_item:
             error_item.setText(track.error)
             error_item.setToolTip(track.error)
-        progress_item = self.table.item(row, 3)
-        if progress_item:
-            progress_item.setData(Qt.ItemDataRole.DisplayRole, int(track.progress if track.status != TrackStatus.DONE else 100))
+        self._write_progress(row, track)

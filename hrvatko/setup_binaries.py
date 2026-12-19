@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from hrvatko.net import build_ssl_context
 from hrvatko.binaries import (
     FFPROBE_NAMES,
     check_binaries,
@@ -30,7 +31,7 @@ YTDLP_DOWNLOAD_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/
 FFMPEG_DOWNLOAD_URL = (
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip"
 )
-USER_AGENT = "HrvatkoMP3Downloader/0.3.6"
+USER_AGENT = "HrvatkoMP3Downloader/0.3.7"
 DOWNLOAD_TIMEOUT_SEC = 180
 WINGET_TIMEOUT_SEC = 300
 YTDLP_WINGET_ID = "yt-dlp.yt-dlp"
@@ -93,7 +94,7 @@ def download_url(
 ) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     request = Request(url, headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SEC) as response:
+    with urlopen(request, timeout=DOWNLOAD_TIMEOUT_SEC, context=build_ssl_context()) as response:
         total = int(response.headers.get("Content-Length") or 0)
         written = 0
         with destination.open("wb") as handle:
