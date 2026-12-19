@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { resolveTabZip } from "@/lib/jobs";
 import { ensureSession } from "@/lib/session";
-import { buildZip } from "@/lib/zip";
+import { zipContentLength, zipReadableStream } from "@/lib/zip";
 
 export async function GET(request: Request) {
   await connection();
@@ -14,12 +14,13 @@ export async function GET(request: Request) {
   if (files.length < 1) {
     return Response.json({ error: "No completed files are ready in this tab." }, { status: 404 });
   }
-  const zip = buildZip(files);
   const headers = new Headers({
     "Content-Type": "application/zip",
     "Content-Disposition": `attachment; filename="hrvatko-${tabId.replace(/[^a-zA-Z0-9_-]/g, "_")}.zip"`,
     "Cache-Control": "no-store",
+    "Content-Length": String(zipContentLength(files)),
+    "Accept-Ranges": "none",
   });
   if (session.setCookie) headers.set("Set-Cookie", session.setCookie);
-  return new Response(new Uint8Array(zip), { headers });
+  return new Response(zipReadableStream(files, request), { headers });
 }

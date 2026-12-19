@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -230,6 +231,9 @@ class DownloadWorker(QThread):
                 return
             if ok:
                 note = "Already in archive" if last_error == "skipped" else ""
+                self.track.archive_skipped = note == "Already in archive"
+                if note != "Already in archive":
+                    self.track.force_download = False
                 self._record_output(hinted_path)
                 self.progress.emit(uid, 100.0, "", "", self.track.quality)
                 self.status.emit(uid, TrackStatus.DONE.value, note)
@@ -283,8 +287,11 @@ class DownloadWorker(QThread):
     def _run_once(
         self, attempt: int, embed_thumbnail: bool
     ) -> tuple[bool, str, str, list[str], bool]:
+        options = self.options
+        if self.track.force_download:
+            options = replace(self.options, use_archive=False)
         command = download_command(
-            self.track, self.options, attempt, embed_thumbnail=embed_thumbnail
+            self.track, options, attempt, embed_thumbnail=embed_thumbnail
         )
         self.log.emit("$ " + " ".join(_quote(part) for part in command))
         collected: list[str] = []

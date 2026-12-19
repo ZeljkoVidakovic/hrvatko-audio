@@ -40,6 +40,8 @@ class Track:
     fail_label: str = ""
     output_path: str = ""
     skipped: bool = False
+    force_download: bool = False
+    archive_skipped: bool = False
     media_kind: str = "audio"
     video_quality: str = "best"
     duration: str = ""

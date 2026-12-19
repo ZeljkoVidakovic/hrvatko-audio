@@ -1,5 +1,5 @@
 import { crc32 } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { basename } from "node:path";
 
 function dosDateTime(date = new Date()): { time: number; date: number } {
@@ -29,64 +29,172 @@ function uniqueName(name: string, used: Set<string>): string {
   return candidate;
 }
 
-export function buildZip(files: Array<{ path: string; name?: string }>): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
+type ZipEntry = {
+  path: string;
+  nameBuf: Buffer;
+  size: number;
+};
+
+function prepareEntries(files: Array<{ path: string; name?: string }>): ZipEntry[] {
   const used = new Set<string>();
-  let offset = 0;
-  const stamp = dosDateTime();
-
-  for (const file of files) {
-    const data = readFileSync(file.path);
+  return files.map((file) => {
     const name = uniqueName(file.name || file.path, used);
-    const nameBuf = Buffer.from(name, "utf8");
-    const crc = crc32(data) >>> 0;
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt16LE(stamp.time, 10);
-    local.writeUInt16LE(stamp.date, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-    const localFull = Buffer.concat([local, nameBuf, data]);
-    locals.push(localFull);
+    return {
+      path: file.path,
+      nameBuf: Buffer.from(name, "utf8"),
+      size: statSync(file.path).size,
+    };
+  });
+}
 
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(0, 10);
-    central.writeUInt16LE(stamp.time, 12);
-    central.writeUInt16LE(stamp.date, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-    centrals.push(Buffer.concat([central, nameBuf]));
-    offset += localFull.length;
-  }
+function localHeader(entry: ZipEntry, stamp: { time: number; date: number }, crc: number, size: number): Buffer {
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt16LE(0x0800, 6);
+  local.writeUInt16LE(0, 8);
+  local.writeUInt16LE(stamp.time, 10);
+  local.writeUInt16LE(stamp.date, 12);
+  local.writeUInt32LE(crc >>> 0, 14);
+  local.writeUInt32LE(size, 18);
+  local.writeUInt32LE(size, 22);
+  local.writeUInt16LE(entry.nameBuf.length, 26);
+  local.writeUInt16LE(0, 28);
+  return Buffer.concat([local, entry.nameBuf]);
+}
 
-  const centralDir = Buffer.concat(centrals);
+function centralHeader(
+  entry: ZipEntry,
+  stamp: { time: number; date: number },
+  crc: number,
+  size: number,
+  offset: number,
+): Buffer {
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(0x0800, 8);
+  central.writeUInt16LE(0, 10);
+  central.writeUInt16LE(stamp.time, 12);
+  central.writeUInt16LE(stamp.date, 14);
+  central.writeUInt32LE(crc >>> 0, 16);
+  central.writeUInt32LE(size, 20);
+  central.writeUInt32LE(size, 24);
+  central.writeUInt16LE(entry.nameBuf.length, 28);
+  central.writeUInt16LE(0, 30);
+  central.writeUInt16LE(0, 32);
+  central.writeUInt16LE(0, 34);
+  central.writeUInt16LE(0, 36);
+  central.writeUInt32LE(0, 38);
+  central.writeUInt32LE(offset, 42);
+  return Buffer.concat([central, entry.nameBuf]);
+}
+
+function endRecord(count: number, centralSize: number, offset: number): Buffer {
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
   end.writeUInt16LE(0, 4);
   end.writeUInt16LE(0, 6);
-  end.writeUInt16LE(files.length, 8);
-  end.writeUInt16LE(files.length, 10);
-  end.writeUInt32LE(centralDir.length, 12);
+  end.writeUInt16LE(count, 8);
+  end.writeUInt16LE(count, 10);
+  end.writeUInt32LE(centralSize, 12);
   end.writeUInt32LE(offset, 16);
   end.writeUInt16LE(0, 20);
-  return Buffer.concat([...locals, centralDir, end]);
+  return end;
+}
+
+async function crcAndSize(path: string): Promise<{ crc: number; size: number }> {
+  let crc = 0;
+  let size = 0;
+  const stream = createReadStream(path);
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    crc = crc32(buf, crc);
+    size += buf.length;
+  }
+  return { crc: crc >>> 0, size };
+}
+
+export function zipContentLength(files: Array<{ path: string; name?: string }>): number {
+  const entries = prepareEntries(files);
+  let total = 22;
+  for (const entry of entries) {
+    total += 30 + entry.nameBuf.length + entry.size;
+    total += 46 + entry.nameBuf.length;
+  }
+  return total;
+}
+
+export async function* iterateZip(files: Array<{ path: string; name?: string }>): AsyncGenerator<Buffer> {
+  const entries = prepareEntries(files);
+  const stamp = dosDateTime();
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const hashed = await crcAndSize(entry.path);
+    const header = localHeader(entry, stamp, hashed.crc, hashed.size);
+    const localOffset = offset;
+    yield header;
+    offset += header.length;
+    const stream = createReadStream(entry.path);
+    for await (const chunk of stream) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      yield buf;
+      offset += buf.length;
+    }
+    centrals.push(centralHeader(entry, stamp, hashed.crc, hashed.size, localOffset));
+  }
+  const centralDir = Buffer.concat(centrals);
+  yield centralDir;
+  yield endRecord(entries.length, centralDir.length, offset);
+}
+
+export function zipReadableStream(
+  files: Array<{ path: string; name?: string }>,
+  request?: Request,
+): ReadableStream<Uint8Array> {
+  const iterator = iterateZip(files);
+  let cancelled = false;
+  const abort = () => {
+    cancelled = true;
+    void iterator.return?.(undefined);
+  };
+  request?.signal.addEventListener("abort", abort, { once: true });
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (cancelled || request?.signal.aborted) {
+        controller.close();
+        return;
+      }
+      const { value, done } = await iterator.next();
+      if (done) {
+        request?.signal.removeEventListener("abort", abort);
+        controller.close();
+        return;
+      }
+      controller.enqueue(value);
+    },
+    cancel() {
+      abort();
+    },
+  });
+}
+
+export function buildZip(files: Array<{ path: string; name?: string }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  const entries = prepareEntries(files);
+  const stamp = dosDateTime();
+  let offset = 0;
+  for (const entry of entries) {
+    const data = readFileSync(entry.path);
+    const crc = crc32(data) >>> 0;
+    const header = localHeader(entry, stamp, crc, data.length);
+    locals.push(header, data);
+    centrals.push(centralHeader(entry, stamp, crc, data.length, offset));
+    offset += header.length + data.length;
+  }
+  const centralDir = Buffer.concat(centrals);
+  return Buffer.concat([...locals, centralDir, endRecord(entries.length, centralDir.length, offset)]);
 }

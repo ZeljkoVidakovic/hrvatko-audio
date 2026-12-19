@@ -21,11 +21,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class VersionTests(unittest.TestCase):
     def test_version_is_030(self):
-        self.assertEqual(__version__, "0.3.3")
+        self.assertEqual(__version__, "0.3.4")
         web_pkg = (ROOT / "web" / "package.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "0.3.3"', web_pkg)
+        self.assertIn('"version": "0.3.4"', web_pkg)
         updates = (ROOT / "web" / "src" / "lib" / "updates.ts").read_text(encoding="utf-8")
-        self.assertIn('APP_VERSION = "0.3.3"', updates)
+        self.assertIn('APP_VERSION = "0.3.4"', updates)
 
 
 class TranslationTests(unittest.TestCase):

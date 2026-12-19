@@ -1,9 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { withBase } from "@/lib/base-path";
-import { checkBinaries } from "@/lib/binaries";
+import { checkBinaries, invalidateBinaryCache } from "@/lib/binaries";
 import { runCleanup, startCleanupLoop } from "@/lib/cleanup";
 import { discoverUrl, isPublicHttpUrl, type DiscoveredVideo } from "@/lib/discover";
 import { chromeCookieProblem, classifyError, shortStatus, shouldRetry } from "@/lib/errors";
@@ -34,6 +34,7 @@ import {
   qualityLabel,
   runCapture,
   tracksFromDump,
+  videoIdFromUrl,
   type AudioFormat,
   type CookieBrowser,
   type DownloadMode,
@@ -73,6 +74,7 @@ type SessionState = {
 
 const MAX_URLS = 20;
 const MAX_LOGS = 500;
+const QUEUE_LOG_LIMIT = 200;
 
 function queueLimit(): number {
   return effectiveDownloadLimit();
@@ -107,6 +109,8 @@ function emptyTrack(partial: Partial<Track> & Pick<Track, "id" | "title" | "url"
     fileSizeExact: false,
     resolution: "",
     source: "",
+    forceDownload: false,
+    archiveSkipped: false,
     ...partial,
   };
 }
@@ -156,7 +160,7 @@ function createSession(sid: string): SessionState {
     format: "mp3",
     videoQuality: "best",
     browser: "none",
-    useArchive: true,
+    useArchive: false,
     delaySeconds: 2.5,
     concurrency: 2,
     outputDir,
@@ -285,7 +289,7 @@ export function snapshot(sid: string) {
         downloadUrl: track.status === "Done" && track.filePath ? withBase(`/api/files/${track.id}`) : "",
       })),
     })),
-    logs: session.logs,
+    logs: session.logs.slice(-QUEUE_LOG_LIMIT),
     running: session.tabs.some((tab) => tab.running),
     format: session.format,
     videoQuality: session.videoQuality,
@@ -525,6 +529,7 @@ export function startTab(sid: string, tabId: string) {
     track.progress = 0;
     track.speed = "";
     track.eta = "";
+    track.archiveSkipped = false;
   }
   tab.running = true;
   tab.paused = false;
@@ -555,6 +560,34 @@ export function stopTab(sid: string, tabId: string) {
   }
   log(session, "Stopping downloads...");
   maybeIdle(session, tab);
+  return snapshot(sid);
+}
+
+export function redownloadAnyway(sid: string, tabId: string, trackIds: string[]) {
+  const session = state(sid);
+  const tab = findTab(session, tabId);
+  if (!tab) throw new Error("That tab is gone.");
+  const ids = new Set(trackIds.filter((id) => typeof id === "string" && id));
+  if (!ids.size) throw new Error("Select at least one track to download again.");
+  let queued = 0;
+  for (const track of tab.tracks) {
+    if (!ids.has(track.id)) continue;
+    if (!(track.archiveSkipped || track.error === "Already in archive")) continue;
+    track.status = "Queued";
+    track.error = "";
+    track.failLabel = "";
+    track.progress = 0;
+    track.speed = "";
+    track.eta = "";
+    track.fileName = "";
+    track.filePath = "";
+    track.forceDownload = true;
+    track.archiveSkipped = false;
+    queued += 1;
+  }
+  if (!queued) throw new Error("None of the selected tracks were skipped from downloaded.txt.");
+  if (!tab.running) return startTab(sid, tabId);
+  pump(session);
   return snapshot(sid);
 }
 
@@ -769,6 +802,8 @@ async function downloadTrack(session: SessionState, tab: TabState, track: Track)
       track.status = "Done";
       track.progress = 100;
       track.error = result.note;
+      track.archiveSkipped = result.note === "Already in archive";
+      if (result.note !== "Already in archive") track.forceDownload = false;
       noteCompletedDownload(session, tab, track, result.note);
       scheduleNext(session, result.note !== "Already in archive");
       return;
@@ -831,7 +866,7 @@ function runDownload(
     format: session.format,
     browser: cookieBrowser(session),
     cookiesFile: session.cookiesFile,
-    useArchive: session.useArchive,
+    useArchive: session.useArchive && !track.forceDownload,
     attempt,
     embedThumbnail,
     mediaKind: track.mediaKind,
@@ -909,7 +944,8 @@ function runDownload(
         });
         return;
       }
-      if (skipped) {
+      const archived = session.useArchive && !track.forceDownload && trackInArchive(session, track);
+      if (skipped || (archived && !finishedPath && !track.filePath)) {
         finish({ ok: true, stopped: false, error: "", note: "Already in archive", output: collected });
         return;
       }
@@ -979,7 +1015,22 @@ export async function updateYtdlp(sid: string): Promise<string> {
   const result = await runCapture(binaries.ytdlp, ["-U"], 120000);
   const text = `${result.stdout}\n${result.stderr}`.trim() || "Update finished with no output.";
   log(session, text);
+  invalidateBinaryCache();
   return text;
+}
+
+function trackInArchive(session: SessionState, track: Track): boolean {
+  const archive = join(session.outputDir, "downloaded.txt");
+  if (!existsSync(archive)) return false;
+  const videoId = videoIdFromUrl(track.url);
+  if (!videoId) return false;
+  try {
+    return readFileSync(archive, "utf8")
+      .split(/\r?\n/)
+      .some((line) => line.trim().endsWith(videoId) || line.includes(` ${videoId}`));
+  } catch {
+    return false;
+  }
 }
 
 export function sessionHasPlaylistUrl(url: string): boolean {

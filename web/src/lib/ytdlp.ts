@@ -33,6 +33,8 @@ export type Track = {
   fileSizeExact: boolean;
   resolution: string;
   source: string;
+  forceDownload?: boolean;
+  archiveSkipped?: boolean;
 };
 
 export const FORMAT_LABELS: Record<AudioFormat, string> = {
@@ -275,8 +277,22 @@ export function tracksFromDump(stdout: string, sourceUrl: string): Track[] {
       fileSizeExact: false,
       resolution: "",
       source: "",
+      forceDownload: false,
+      archiveSkipped: false,
     };
   });
+}
+
+export function videoIdFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.replace(/^www\./, "") === "youtu.be") {
+      return parsed.pathname.replace(/^\//, "").split("/")[0] || "";
+    }
+    return parsed.searchParams.get("v") || "";
+  } catch {
+    return "";
+  }
 }
 
 export type ProgressUpdate = {

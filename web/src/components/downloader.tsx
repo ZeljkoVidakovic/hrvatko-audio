@@ -42,6 +42,7 @@ type Track = {
   error: string;
   failLabel: string;
   downloadUrl: string;
+  archiveSkipped?: boolean;
   duration?: string;
   durationSec?: number;
   fileSize?: number;
@@ -183,11 +184,22 @@ export function Downloader() {
   const countedDone = useRef<Set<string>>(new Set());
   const logRef = useRef<HTMLPreElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const queueInFlight = useRef(false);
+  const runningRef = useRef(false);
+  const dismissedArchive = useRef<Set<string>>(new Set());
+  const [archivePrompt, setArchivePrompt] = useState<Track[] | null>(null);
+  runningRef.current = Boolean(snapshot?.running);
 
   async function refresh() {
-    const next = await readSnapshot(await fetch(withBase("/api/queue"), { credentials: "same-origin" }));
-    setSnapshot(next);
-    return next;
+    if (queueInFlight.current) return snapshot;
+    queueInFlight.current = true;
+    try {
+      const next = await readSnapshot(await fetch(withBase("/api/queue"), { credentials: "same-origin" }));
+      setSnapshot(next);
+      return next;
+    } finally {
+      queueInFlight.current = false;
+    }
   }
 
   useEffect(() => {
@@ -230,26 +242,70 @@ export function Downloader() {
   }
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const beat = () => {
+      if (document.hidden) return;
       void refreshLimit(false);
-    }, 7000);
+    };
+    const timer = window.setInterval(beat, 15000);
     const onFocus = () => {
       void refreshLimit(false);
     };
+    const onVisible = () => {
+      if (!document.hidden) void refreshLimit(false);
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 
   useEffect(() => {
     if (!snapshot?.running) return;
-    const timer = window.setInterval(() => {
-      refresh().catch(() => undefined);
-    }, 700);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    const poll = () => {
+      if (document.hidden || !runningRef.current) return;
+      void refresh().catch(() => undefined);
+    };
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.hidden || !runningRef.current) return;
+      timer = window.setTimeout(() => {
+        poll();
+        schedule();
+      }, 1500);
+    };
+    const onVisible = () => {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+        return;
+      }
+      poll();
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [snapshot?.running]);
+
+  useEffect(() => {
+    if (!snapshot?.useArchive) return;
+    const skipped = snapshot.tabs.flatMap((tab) =>
+      tab.tracks.filter(
+        (track) =>
+          track.status === "Done" &&
+          (track.archiveSkipped || track.error === "Already in archive") &&
+          !track.downloadUrl &&
+          !dismissedArchive.current.has(track.id),
+      ),
+    );
+    if (skipped.length) setArchivePrompt(skipped);
+  }, [snapshot]);
 
   async function post(path: string, body?: unknown) {
     setBusy(true);
@@ -533,7 +589,7 @@ export function Downloader() {
                     mode,
                     format: snapshot?.format ?? "mp3",
                     videoQuality: snapshot?.videoQuality ?? "best",
-                    useArchive: snapshot?.useArchive ?? true,
+                    useArchive: snapshot?.useArchive ?? false,
                   });
                   if (next) {
                     const total = next.tabs.filter((tab) => tab.mode === mode).reduce((sum, tab) => sum + tab.tracks.length, 0);
@@ -586,7 +642,7 @@ export function Downloader() {
             )}
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
-                checked={snapshot?.useArchive ?? true}
+                checked={snapshot?.useArchive ?? false}
                 onCheckedChange={(checked) => void post("/api/queue", { useArchive: checked === true })}
               />
               {mode === "music" ? t(lang, "archive") : t(lang, "archive_video")}
@@ -1084,6 +1140,49 @@ export function Downloader() {
               </Button>
               <p className="text-xs text-muted-foreground">{t(lang, "download_multi_note")}</p>
               <Button variant="ghost" onClick={() => setDownloadAllOpen(false)}>{t(lang, "cancel")}</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {archivePrompt?.length ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl bg-zinc-950 p-4 ring-1 ring-zinc-700">
+            <p className="mb-3">
+              {archivePrompt.length === 1
+                ? t(lang, "archive_prompt")
+                : t(lang, "archive_prompt_many", { count: archivePrompt.length })}
+            </p>
+            {archivePrompt.length > 1 ? (
+              <ul className="mb-3 max-h-32 overflow-auto text-sm text-muted-foreground">
+                {archivePrompt.map((track) => (
+                  <li key={track.id} className="truncate">{track.title}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mb-3 truncate text-sm text-muted-foreground">{archivePrompt[0]?.title}</p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  for (const track of archivePrompt) dismissedArchive.current.add(track.id);
+                  setArchivePrompt(null);
+                }}
+              >
+                {t(lang, "archive_skip")}
+              </Button>
+              <Button
+                onClick={() => {
+                  const tracks = archivePrompt;
+                  for (const track of tracks) dismissedArchive.current.add(track.id);
+                  setArchivePrompt(null);
+                  const tabId = snapshot?.tabs.find((tab) => tab.tracks.some((item) => item.id === tracks[0]?.id))?.id || activeId;
+                  void post("/api/queue/redownload", { tabId, trackIds: tracks.map((track) => track.id) });
+                }}
+              >
+                {t(lang, "archive_download_anyway")}
+              </Button>
             </div>
           </div>
         </div>
